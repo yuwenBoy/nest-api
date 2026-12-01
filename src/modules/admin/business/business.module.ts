@@ -16,6 +16,10 @@ import { AccountController } from './controller/account.controller';
 import { AccountService } from './service/account.service';
 import { HoursService } from './service/hours.service';
 import { HoursController } from './controller/hours.controller';
+import { SpecialHoursController } from './controller/specialHours.controller';
+import { SpecialHoursService } from './service/specialHours.service';
+import { DeliveryAreaController } from './controller/deliveryArea.controller';
+import { DeliveryAreaService } from './service/deliveryArea.service';
 import { StoreEntity } from '../../../entities/store/store.entity';
 import { EmployeeEntity } from '../../../entities/store/employee.entity';
 import { StoreController } from './controller/store.controller';
@@ -25,6 +29,7 @@ import { EmployeeService } from './service/employee.service';
 import { RoleEntity } from '../../../entities/admin/t_role.entity';
 import { StoreHoursEntity } from '../../../entities/store/store_hours.entity';
 import { StoreDeliveryAreaEntity } from '../../../entities/store/store_deliveryarea.entity';
+import { StoreSpecialHoursEntity } from '../../../entities/store/store_special_hours.entity';
 import { AuditLogEntity } from '../../../entities/business/audit_log.entity';
 import { AuditLogController } from './controller/auditLog.controller';
 import { AuditLogService } from './service/auditLog.service';
@@ -45,7 +50,8 @@ import { StoreQualificationEntity } from '../../../entities/store/store_qualific
         // BusinessAuditEntity, // 已废弃，使用 AuditLogEntity 替代
         BusinessCategoryRelationEntity, // 商家分类关联表
         StoreHoursEntity, // 门店营业时间表
-        StoreDeliveryAreaEntity, // 商家配送表
+        StoreDeliveryAreaEntity, // 商家配送区域表
+        StoreSpecialHoursEntity, // 门店特殊营业时间表（节假日）
         UserEntity,
         StoreEntity, // 门店表
         StoreQualificationEntity, // 门店资质表
@@ -59,6 +65,8 @@ import { StoreQualificationEntity } from '../../../entities/store/store_qualific
     BusinessController,
     AccountController,
     HoursController,
+    SpecialHoursController,
+    DeliveryAreaController,
     StoreController,
     EmployeeController,
     AuditLogController,
@@ -69,6 +77,8 @@ import { StoreQualificationEntity } from '../../../entities/store/store_qualific
     EmailService,
     AccountService,
     HoursService,
+    SpecialHoursService,
+    DeliveryAreaService,
     StoreService,
     EmployeeService,
     AuditLogService,

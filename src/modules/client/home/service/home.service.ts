@@ -13,6 +13,9 @@ import { ProductGroupRelationEntity } from '../../../../entities/product/product
 import { ProductSpecEntity } from '../../../../entities/product/product_spec.entity';
 import { ProductSpecAttrRelationEntity } from '../../../../entities/product/product_spec_attr_relation.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
+import { OrderEntity, OrderStatus } from '../../../../entities/business/order.entity';
+import { StoreDeliveryAreaEntity } from '../../../../entities/store/store_deliveryarea.entity';
+import { StoreSpecialHoursEntity } from '../../../../entities/store/store_special_hours.entity';
 import {
   ProductAuditStatusEnum,
   ProductSaleStatusEnum,
@@ -35,10 +38,15 @@ export class HomeService {
     private readonly productGroupRepo: Repository<ProductGroupEntity>,
     @InjectRepository(ProductGroupRelationEntity)
     private readonly productGroupRelationRepo: Repository<ProductGroupRelationEntity>,
-
     @InjectRepository(ProductSpecAttrRelationEntity)
     private readonly productSpecAttrRelationRepo: Repository<ProductSpecAttrRelationEntity>,
-    private dataSource: DataSource, // ✅ 用于复杂查询
+    @InjectRepository(StoreDeliveryAreaEntity)
+    private readonly deliveryAreaRepo: Repository<StoreDeliveryAreaEntity>,
+    @InjectRepository(StoreSpecialHoursEntity)
+    private readonly specialHoursRepo: Repository<StoreSpecialHoursEntity>,
+    @InjectRepository(OrderEntity)
+    private readonly orderRepo: Repository<OrderEntity>,
+    private dataSource: DataSource,
   ) {}
 
   /**
@@ -93,6 +101,47 @@ export class HomeService {
         .getRawMany();
 
       console.log('hoursList', hoursList);
+
+      // 2.1 查询配送区域配置
+      const deliveryAreasList = await this.deliveryAreaRepo
+        .createQueryBuilder('da')
+        .where('da.storeId IN (:...storeIds)', { storeIds })
+        .andWhere('da.status = :status', { status: 1 })
+        .orderBy('da.storeId', 'ASC')
+        .addOrderBy('da.deliveryFee', 'ASC')
+        .getMany();
+
+      // 构建配送区域映射（storeId -> 最低配送费/起送价）
+      const deliveryAreaMap = new Map();
+      for (const da of deliveryAreasList) {
+        if (!deliveryAreaMap.has(da.storeId)) {
+          deliveryAreaMap.set(da.storeId, {
+            delivery_fee: da.deliveryFee,
+            min_order_amount: da.minOrderAmount,
+            delivery_time: da.estimatedTime || 30,
+            area_count: 1,
+          });
+        }
+      }
+
+      // 2.2 统计各门店近30天已完成订单数（月售）
+      const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const monthlySalesList = await this.orderRepo
+        .createQueryBuilder('o')
+        .select('o.storeId', 'storeId')
+        .addSelect('COUNT(o.id)', 'sales')
+        .where('o.storeId IN (:...storeIds)', { storeIds })
+        .andWhere('o.orderStatus = :status', {
+          status: OrderStatus.YIWANCHENG,
+        })
+        .andWhere('o.createdAt >= :monthAgo', { monthAgo })
+        .groupBy('o.storeId')
+        .getRawMany();
+
+      const monthlySalesMap = new Map<number, number>();
+      monthlySalesList.forEach((item) => {
+        monthlySalesMap.set(Number(item.storeId), Number(item.sales));
+      });
 
       // 3. 构建 hoursMap（兼容 h_ 前缀 + 类型转换）
       const hoursMap = new Map();
@@ -183,6 +232,13 @@ export class HomeService {
         }
         // ======================================================
 
+        // 获取配送区域信息
+        const deliveryInfo = deliveryAreaMap.get(store.id) || {
+          delivery_fee: 0,
+          min_order_amount: 0,
+          delivery_time: 30,
+        };
+
         return {
           ...store,
           business_status: status,
@@ -191,6 +247,10 @@ export class HomeService {
           dayWeek: currentDay,
           distance: Math.round(distance),
           distanceText,
+          delivery_fee: deliveryInfo.delivery_fee,
+          min_order_amount: deliveryInfo.min_order_amount,
+          delivery_time: deliveryInfo.delivery_time,
+          monthly_sales: monthlySalesMap.get(store.id) || 0,
         };
       });
 
@@ -276,7 +336,7 @@ export class HomeService {
     });
 
     if (!groups.length) {
-      return this.formatResult(store, [], []);
+      return await this.formatResult(store, [], [], storeId);
     }
 
     const groupIds = groups.map((g) => g.id);
@@ -288,10 +348,11 @@ export class HomeService {
     });
 
     if (!groupRelations.length) {
-      return this.formatResult(
+      return await this.formatResult(
         store,
         groups.map((g) => ({ ...g, goods: [] })),
         groups,
+        storeId,
       );
     }
 
@@ -313,10 +374,11 @@ export class HomeService {
     });
 
     if (!products.length) {
-      return this.formatResult(
+      return await this.formatResult(
         store,
         groups.map((g) => ({ ...g, goods: [] })),
         groups,
+        storeId,
       );
     }
 
@@ -330,10 +392,11 @@ export class HomeService {
     });
 
     if (!specs.length) {
-      return this.formatResult(
+      return await this.formatResult(
         store,
         groups.map((g) => ({ ...g, goods: [] })),
         groups,
+        storeId,
       );
     }
 
@@ -432,13 +495,33 @@ export class HomeService {
       goods: productWithProducts.filter((p) => p.groupId === group.id),
     }));
 
-    return this.formatResult(store, groupWithProducts, groups);
+    return this.formatResult(store, groupWithProducts, groups, storeId);
   }
 
   /**
    * 格式化返回结果（前端友好）
    */
-  private formatResult(store, groupWithProducts, groups) {
+  private async formatResult(store, groupWithProducts, groups, storeId: number) {
+    // 查询配送区域配置
+    const deliveryAreas = await this.deliveryAreaRepo.find({
+      where: { storeId, status: 1 },
+      order: { deliveryFee: 'ASC' },
+    });
+
+    // 获取最低配送费和最低起送价
+    let minDeliveryFee = 0;
+    let minMinOrderAmount = 0;
+    let estimatedTime = 30;
+
+    if (deliveryAreas.length > 0) {
+      minDeliveryFee = Math.min(...deliveryAreas.map((a) => a.deliveryFee));
+      minMinOrderAmount = Math.min(...deliveryAreas.map((a) => a.minOrderAmount));
+      estimatedTime = deliveryAreas[0].estimatedTime || 30;
+    }
+
+    // 查询今日营业时间状态
+    const todayStatus = await this.getTodayStatus(storeId);
+
     return {
       storeInfo: {
         id: store.id,
@@ -448,15 +531,239 @@ export class HomeService {
         address: store.detail_address,
         notice: store.remark,
         monthly_sales: 9999,
-        delivery_time: 30,
-        delivery_fee: store.delivery_fee ?? 5,
-        min_order_amount: store.min_order_amount ?? 30,
-        business_hours: '09:00-22:00',
-        deliveryScope: store.delivery_scope,
+        delivery_time: estimatedTime,
+        delivery_fee: minDeliveryFee,
+        min_order_amount: minMinOrderAmount,
+        business_hours: todayStatus.businessHours
+          ? todayStatus.businessHours
+              .map((h) => `${h.startTime}-${h.endTime}`)
+              .join(', ')
+          : '09:00-22:00',
+        business_status: todayStatus.status,
+        is_open: todayStatus.isOpen,
+        delivery_areas: deliveryAreas.map((a) => ({
+          id: a.id,
+          areaName: a.areaName,
+          deliveryFee: a.deliveryFee,
+          minOrderAmount: a.minOrderAmount,
+          estimatedTime: a.estimatedTime,
+        })),
       },
-      categories: groupWithProducts, // ✅ 不再有"未分组"
-      isOpen: store.status === StoreStatusEnum.ONLINE,
+      categories: groupWithProducts,
+      isOpen: store.status === StoreStatusEnum.ONLINE && todayStatus.isOpen,
       emptyTip: groupWithProducts.every((g) => g.goods.length === 0) ? '该门店暂无在售商品' : '',
     };
+  }
+
+  /**
+   * 检查配送范围，返回是否可配送、配送费、起送价等信息
+   * @param storeId 门店ID
+   * @param userLng 用户经度
+   * @param userLat 用户纬度
+   */
+  async checkDeliveryArea(storeId: number, userLng: number, userLat: number): Promise<any> {
+    // 1. 查询门店的启用中的配送区域
+    const areas = await this.deliveryAreaRepo.find({
+      where: { storeId, status: 1 },
+    });
+
+    if (!areas || areas.length === 0) {
+      // 无配送区域配置，默认不可配送
+      return {
+        canDeliver: false,
+        reason: '该门店暂无配送区域配置',
+        deliveryFee: 0,
+        minOrderAmount: 0,
+        estimatedTime: 0,
+      };
+    }
+
+    // 2. 检查用户地址是否在任一配送区域内
+    for (const area of areas) {
+      const inArea = this.isPointInArea(userLng, userLat, area);
+      if (inArea.inShape) {
+        return {
+          canDeliver: true,
+          areaName: area.areaName,
+          deliveryFee: area.deliveryFee,
+          minOrderAmount: area.minOrderAmount,
+          estimatedTime: area.estimatedTime,
+          distance: inArea.distance,
+        };
+      }
+    }
+
+    return {
+      canDeliver: false,
+      reason: '收货地址不在配送范围内',
+      deliveryFee: 0,
+      minOrderAmount: 0,
+      estimatedTime: 0,
+    };
+  }
+
+  /**
+   * 检查点是否在配送区域内
+   */
+  private isPointInArea(lng: number, lat: number, area: StoreDeliveryAreaEntity): { inShape: boolean; distance: number } {
+    if (area.shape === 1) {
+      // 圆形区域
+      if (area.centerLng && area.centerLat && area.radius) {
+        const distance = this.calculateDistance(
+          lat,
+          lng,
+          area.centerLat,
+          area.centerLng,
+        );
+        return {
+          inShape: distance <= area.radius,
+          distance,
+        };
+      }
+      return { inShape: false, distance: 0 };
+    } else if (area.shape === 2) {
+      // 多边形区域
+      if (area.polygonPath) {
+        let polygonPath: number[][];
+        try {
+          polygonPath =
+            typeof area.polygonPath === 'string'
+              ? JSON.parse(area.polygonPath)
+              : area.polygonPath;
+        } catch {
+          return { inShape: false, distance: 0 };
+        }
+        const inPolygon = this.isPointInPolygon(lng, lat, polygonPath);
+        return { inShape: inPolygon, distance: 0 };
+      }
+      return { inShape: false, distance: 0 };
+    }
+    return { inShape: false, distance: 0 };
+  }
+
+  /**
+   * 判断点是否在多边形内（射线法）
+   */
+  private isPointInPolygon(lng: number, lat: number, polygon: number[][]): boolean {
+    if (!polygon || polygon.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+      const xi = polygon[i][0], yi = polygon[i][1];
+      const xj = polygon[j][0], yj = polygon[j][1];
+      const intersect =
+        yi > lat !== yj > lat &&
+        lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi;
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  /**
+   * 获取今日营业时间状态
+   * @param storeId 门店ID
+   */
+  async getTodayStatus(storeId: number): Promise<any> {
+    const today = new Date();
+    const dateStr = this.formatDate(today);
+
+    // 1. 查询今日是否有特殊营业时间
+    const specialHours = await this.specialHoursRepo.findOne({
+      where: {
+        storeId,
+        specialDate: dateStr,
+      },
+    });
+
+    // 2. 如果有特殊营业时间，优先使用
+    if (specialHours) {
+      if (specialHours.type === 1) {
+        // 全天休息
+        return {
+          isOpen: false,
+          status: '今日休息',
+          type: 'special',
+          businessHours: null,
+          specialHours: specialHours.businessHours
+            ? JSON.parse(specialHours.businessHours)
+            : null,
+        };
+      } else if (specialHours.type === 2) {
+        // 特殊营业时段
+        let businessHours = [];
+        if (specialHours.businessHours) {
+          try {
+            businessHours =
+              typeof specialHours.businessHours === 'string'
+                ? JSON.parse(specialHours.businessHours)
+                : specialHours.businessHours;
+          } catch {
+            businessHours = [];
+          }
+        }
+        const nowMinutes = today.getHours() * 60 + today.getMinutes();
+        const isOpenNow = businessHours.some(
+          (h) =>
+            nowMinutes >= this.timeToMinutes(h.startTime) &&
+            nowMinutes <= this.timeToMinutes(h.endTime),
+        );
+        return {
+          isOpen: isOpenNow,
+          status: isOpenNow ? '营业中' : '休息中',
+          type: 'special',
+          businessHours,
+        };
+      }
+    }
+
+    // 3. 没有特殊营业时间，查询常规营业时间
+    const jsDay = today.getDay();
+    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
+
+    const regularHours = await this.dataSource
+      .createQueryBuilder()
+      .select('h')
+      .from('store_hours', 'h')
+      .where('h.store_id = :storeId', { storeId })
+      .andWhere('h.day_of_week = :dayOfWeek', { dayOfWeek })
+      .getRawMany();
+
+    if (regularHours && regularHours.length > 0) {
+      const h = regularHours[0];
+      const startTime = h.start_time ?? h.h_start_time;
+      const endTime = h.end_time ?? h.h_end_time;
+      const nowMinutes = today.getHours() * 60 + today.getMinutes();
+      const startMinutes = this.timeToMinutes(startTime);
+      const endMinutes = this.timeToMinutes(endTime);
+
+      let isOpen = false;
+      if (endMinutes < startMinutes) {
+        isOpen = nowMinutes >= startMinutes || nowMinutes <= endMinutes;
+      } else {
+        isOpen = nowMinutes >= startMinutes && nowMinutes <= endMinutes;
+      }
+
+      return {
+        isOpen,
+        status: isOpen ? '营业中' : '已打烊',
+        type: 'regular',
+        businessHours: [{ startTime, endTime }],
+      };
+    }
+
+    // 4. 没有设置任何营业时间
+    return {
+      isOpen: true,
+      status: '营业中',
+      type: 'none',
+      businessHours: null,
+      tip: '未设置营业时间，默认营业',
+    };
+  }
+
+  private formatDate(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
   }
 }

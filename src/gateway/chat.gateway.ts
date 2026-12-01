@@ -394,38 +394,38 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect {
     });
   }
 
-  // ✅ 标记消息为已读（旧版本，兼容旧客户端）
-  @SubscribeMessage('mark_as_read_v1')
-  async handleMarkAsRead(client: Socket, payload: { messageIds: number[] }) {
-    const userId = client.data.userId;
+//   // ✅ 标记消息为已读（旧版本，兼容旧客户端）
+//   @SubscribeMessage('mark_as_read_v1')
+//   async handleMarkAsRead(client: Socket, payload: { messageIds: number[] }) {
+//     const userId = client.data.userId;
 
-    console.log('📖 标记消息为已读:', {
-      userId,
-      messageIds: payload.messageIds,
-    });
+//     console.log('📖 标记消息为已读:', {
+//       userId,
+//       messageIds: payload.messageIds,
+//     });
 
-    // 更新数据库
-    await this.messageService.updateStatus(
-      payload.messageIds,
-      MessageStatusEnum.READ,
-      userId,
-      false,
-    );
+//     // 更新数据库
+//     await this.messageService.updateStatus(
+//       payload.messageIds,
+//       MessageStatusEnum.READ,
+//       userId,
+//       false,
+//     );
 
-    // ✅ 通知发送者消息已读
-    payload.messageIds.forEach(async (messageId) => {
-      const message = await this.messageService.getMessageById(messageId);
-      if (message) {
-        const senderRoom = `user_${message.senderId}`;
-        this.server.to(senderRoom).emit('message_read', {
-          messageIds: [message.id],
-          status: MessageStatusEnum.READ,
-          readAt: new Date(),
-          readerId: userId,
-        });
-      }
-    });
-  }
+//     // ✅ 通知发送者消息已读
+//     payload.messageIds.forEach(async (messageId) => {
+//       const message = await this.messageService.getMessageById(messageId);
+//       if (message) {
+//         const senderRoom = `user_${message.senderId}`;
+//         this.server.to(senderRoom).emit('message_read', {
+//           messageIds: [message.id],
+//           status: MessageStatusEnum.READ,
+//           readAt: new Date(),
+//           readerId: userId,
+//         });
+//       }
+//     });
+//   }
 
   // ✅ 获取消息状态
   @SubscribeMessage('get_message_status')

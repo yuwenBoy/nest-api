@@ -83,23 +83,29 @@ export class MessageService {
     return Array.from(conversationMap.values()).sort((a, b) => b.lastTime - a.lastTime);
   }
 
-  async getMessageHistory(userId: number, targetUserId: number, orderId?: number) {
-    console.log('getMessageHistory - userId:', userId, 'targetUserId:', targetUserId, 'orderId:', orderId);
-    
+  async getMessageHistory(userId: number, targetUserId: number, orderId?: number, page: number = 1, pageSize: number = 20) {
+    console.log('getMessageHistory - userId:', userId, 'targetUserId:', targetUserId, 'orderId:', orderId, 'page:', page);
+
     const queryBuilder = this.messageRepository
       .createQueryBuilder('message')
       .where(
         '(message.senderId = :userId AND message.receiverId = :targetUserId) OR ' +
         '(message.senderId = :targetUserId AND message.receiverId = :userId)',
         { userId, targetUserId }
-      );  
+      );
 
-    queryBuilder.orderBy('message.createdAt', 'ASC');
+    // 查询总数
+    const totalCount = await queryBuilder.getCount();
+
+    // 倒序查询，获取最新的一页消息
+    queryBuilder
+      .orderBy('message.createdAt', 'DESC')
+      .skip((page - 1) * pageSize)
+      .take(pageSize);
 
     const messages = await queryBuilder.getMany();
-    
-    console.log('getMessageHistory - 查询到的消息数量:', messages.length);
-    console.log('getMessageHistory - 查询到的消息:', messages);
+
+    console.log(`getMessageHistory - 总数: ${totalCount}, 第${page}页查询到: ${messages.length}条`);
 
     const userIds = [...new Set(messages.map(m => m.senderId))];
     const users = await this.dataSource.getRepository(UserEntity).find({
@@ -109,7 +115,8 @@ export class MessageService {
 
     const userMap = new Map(users.map(u => [u.id, u]));
 
-    return messages.map(msg => ({
+    // 反转为正序（旧→新）方便前端展示
+    const list = messages.reverse().map(msg => ({
       id: msg.id,
       senderId: msg.senderId,
       receiverId: msg.receiverId,
@@ -119,6 +126,13 @@ export class MessageService {
       senderName: userMap.get(msg.senderId)?.cname || userMap.get(msg.senderId)?.username || '',
       senderAvatar: userMap.get(msg.senderId)?.avatar || ''
     }));
+
+    return {
+      list,
+      hasMore: page * pageSize < totalCount,
+      page,
+      total: totalCount
+    };
   }
 
   async sendMessage(messageData: any) {

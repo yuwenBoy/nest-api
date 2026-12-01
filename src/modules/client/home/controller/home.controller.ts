@@ -35,4 +35,37 @@ export class HomeController {
     }
     return this.homeService.getStoreDetail(storeId);
   }
+
+  /**
+   * 检查配送范围
+   * POST /home/checkDeliveryArea
+   * Body: { storeId, lng, lat }
+   */
+  @Post('checkDeliveryArea')
+  @HttpCode(HttpStatus.OK)
+  async checkDeliveryArea(@Body() body: any): Promise<any> {
+    const { storeId, lng, lat } = body;
+    if (!storeId) {
+      throw new HttpException('缺少参数storeId', HttpStatus.BAD_REQUEST);
+    }
+    if (!lng || !lat) {
+      throw new HttpException('缺少参数lng或lat', HttpStatus.BAD_REQUEST);
+    }
+    return this.homeService.checkDeliveryArea(storeId, Number(lng), Number(lat));
+  }
+
+  /**
+   * 获取今日营业时间状态
+   * POST /home/getTodayStatus
+   * Body: { storeId }
+   */
+  @Post('getTodayStatus')
+  @HttpCode(HttpStatus.OK)
+  async getTodayStatus(@Body() body: any): Promise<any> {
+    const { storeId } = body;
+    if (!storeId) {
+      throw new HttpException('缺少参数storeId', HttpStatus.BAD_REQUEST);
+    }
+    return this.homeService.getTodayStatus(storeId);
+  }
 }
