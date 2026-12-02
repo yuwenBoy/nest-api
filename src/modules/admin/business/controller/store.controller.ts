@@ -43,8 +43,13 @@ export class StoreController {
    }
 
    @Get('/getStoreList')
-   getStoreList(@CurrentUser() userInfo: UserInfoDto):Promise<StoreEntity>{
-    return this.storeService.getStoreList(userInfo.business_id);
+   getStoreList(@CurrentUser() userInfo: UserInfoDto, @Query('businessId') businessId):Promise<StoreEntity>{
+    // 平台端可指定商家查门店，商家端始终只返回自己的门店
+    const targetBusinessId =
+      Number(userInfo.userType) === 1 && Number(businessId) > 0
+        ? Number(businessId)
+        : userInfo.business_id;
+    return this.storeService.getStoreList(targetBusinessId);
    }
  
    /**

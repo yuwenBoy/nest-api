@@ -74,4 +74,44 @@ export class OrderItemEntity extends BusinessBaseEntity {
     comment: '购买数量',
   })
   count: number;
+
+  // 规格ID（快照）
+  @Column({
+    name: 'spec_id',
+    type: 'int',
+    unsigned: true,
+    nullable: true,
+    comment: '商品规格ID',
+  })
+  specId: number;
+
+  // 商品图片（快照，取商品首图）
+  @Column({
+    name: 'image_url',
+    type: 'varchar',
+    length: 500,
+    default: '',
+    comment: '商品图片',
+  })
+  imageUrl: string;
+
+  // 规格属性（快照，用户选择的加料/口味等）
+  @Column({
+    name: 'attributes',
+    type: 'json',
+    nullable: true,
+    comment: '规格属性快照',
+  })
+  attributes: any;
+
+  // 打包费（快照，单份）
+  @Column({
+    name: 'packing_fee',
+    type: 'decimal',
+    precision: 10,
+    scale: 2,
+    default: 0,
+    comment: '打包费（单份）',
+  })
+  packingFee: number;
 }

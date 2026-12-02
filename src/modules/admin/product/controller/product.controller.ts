@@ -22,23 +22,24 @@ export class ProductController {
     @SkipLog()
     @ApiOperation({ summary: '查询产品列表' })
     @Post('productListPager')
-    list(@Body() query):Promise<any> {
+    list(@Request() req, @Body() query):Promise<any> {
       Logger.log(`分页查询接受参数：${JSON.stringify(query)}`);
-      return this.productService.pageQuery(query);
+      return this.productService.pageQuery(query, req);
     }
 
     @SkipLog()
     @ApiOperation({ summary: '查询产品总数' })
     @Get('getStatistics')
-    getStatistics(@Request() req):Promise<any> {
-       return this.productService.getStatistics(req);
+    getStatistics(@Request() req, @Query() query):Promise<any> {
+       return this.productService.getStatistics(req, query);
     }
 
     @SkipLog()
     @ApiOperation({ summary: '查询商家所属信息' })
     @Get('/fetch_properties')
-    fetchProperties(@Request() req):Promise<any> {
-      return this.productService.fetchProperties(req.queryParams.store_id);
+    fetchProperties(@Request() req, @Query() query):Promise<any> {
+      const storeId = req.queryParams.store_id || query.storeId;
+      return this.productService.fetchProperties(storeId);
     }
 
    /**

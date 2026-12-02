@@ -354,11 +354,10 @@ export class StoreService {
     }
 
     // 更新状态为营业中，清除定时暂停任务
-    await this.storeRepository.update(store.id, {
-      status: StoreStatusEnum.ONLINE,
-      //   closeDelayTime: null, // 清空定时关店时间
-      updatedAt: new Date(),
-    });
+    store.status = StoreStatusEnum.ONLINE;
+    store.syncOnlineStatus(); // 联动online=1
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
     // await this.redisService.del(`store:delay_pause:${store.id}`);
 
     return { code: 0, msg: '门店上线成功' };
@@ -412,12 +411,11 @@ export class StoreService {
     }
 
     // 更新状态为暂停营业，清空定时时间
-    await this.storeRepository.update(store.id, {
-      status: StoreStatusEnum.PAUSE,
-      //   closeDelayTime: null,
-      updatedAt: new Date(),
-      pauseReason: PauseReason.MERCHANT,
-    });
+    store.status = StoreStatusEnum.PAUSE;
+    store.pauseReason = PauseReason.MERCHANT;
+    store.syncOnlineStatus();
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
     // await this.redisService.del(`store:delay_pause:${store.id}`);
 
     return { code: 0, msg: '门店已立即关店' };
@@ -442,12 +440,11 @@ export class StoreService {
     }
 
     // 更新状态为已下线，清空定时时间
-    await this.storeRepository.update(store.id, {
-      status: StoreStatusEnum.OFFLINE,
-      //   closeDelayTime: null,
-      updatedAt: new Date(),
-      pauseReason: PauseReason.MERCHANT,
-    });
+    store.status = StoreStatusEnum.OFFLINE;
+    store.pauseReason = PauseReason.MERCHANT;
+    store.syncOnlineStatus(); // 联动online=0
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
     // await this.redisService.del(`store:delay_pause:${store.id}`);
 
     return { code: 0, msg: '门店已下线' };

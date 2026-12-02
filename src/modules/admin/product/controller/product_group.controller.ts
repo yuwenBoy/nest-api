@@ -59,7 +59,7 @@ export class ProductGroupController {
 
   @ApiOperation({ summary: '查询门店分组菜单' })
   @Get('/fetchProductGroup')
-  fetchProductGroup(@Request() req):Promise<ProductGroupEntity[]>{
-     return this.productGroupService.fetchProductGroup(req);
+  fetchProductGroup(@Request() req, @Query('storeId') storeId):Promise<ProductGroupEntity[]>{
+     return this.productGroupService.fetchProductGroup(req, storeId);
   }
 }

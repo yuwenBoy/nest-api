@@ -14,6 +14,7 @@ import {
   ProductSaleStatusEnum,
 } from '../../../../enum/business_enum';
 import { ProductGroupRelationEntity } from '../../../../entities/product/product_group_relation.entity';
+import { ProductGroupEntity } from '../../../../entities/product/product_group.entity';
 import { ProductCategoryRelationEntity } from '../../../../entities/product/product_category_relation.entity';
 import { ProductCategoryEntity } from '../../../../entities/product/product_category.entity';
 import { ProductDynamicAttributeEntity } from '../../../../entities/product/product_dynamic_attribute.entity';
@@ -22,6 +23,9 @@ import { ProductSpecEntity } from '../../../../entities/product/product_spec.ent
 import { ProductSpecAttrOptionEntity } from '../../../../entities/product/product_spec_attrOption.entity';
 import { ProductSpecAttrRelationEntity } from '../../../../entities/product/product_spec_attr_relation.entity';
 import { DynamicAttributeValueEntity } from '../../../../entities/admin/dynamic_attribute_value.entity';
+import { StoreEntity } from '../../../../entities/store/store.entity';
+import { BusinessEntity } from '../../../../entities/business/business.entity';
+import { resolveStoreScope, toId } from '../../../../utils/store-scope';
 
 @Injectable()
 export class ProductService {
@@ -243,6 +247,7 @@ export class ProductService {
         });
         return properties;
       }
+      return [];
     } catch (error) {
       Logger.log('根据商家ID查询属性信息失败，原因：' + error);
       return {
@@ -478,19 +483,55 @@ export class ProductService {
   }
 
   /**
+   * 计算本次查询生效的门店范围
+   * @returns storeIds 为 null 表示不限定门店（平台端未筛选时看全平台）
+   */
+  private async resolveStoreIds(
+    req: any,
+    parameter: any,
+  ): Promise<{ isPlatform: boolean; storeIds: number[] | null }> {
+    const scope = resolveStoreScope(req);
+    if (!scope.isPlatform) {
+      return { isPlatform: false, storeIds: scope.storeId ? [scope.storeId] : [] };
+    }
+    const storeId = toId(parameter && parameter.storeId);
+    if (storeId) {
+      return { isPlatform: true, storeIds: [storeId] };
+    }
+    const businessId = toId(parameter && parameter.businessId);
+    if (businessId) {
+      const stores = await this.productRepository.manager.find(StoreEntity, {
+        where: { business_id: businessId },
+      });
+      return { isPlatform: true, storeIds: stores.map((item) => item.id) };
+    }
+    return { isPlatform: true, storeIds: null };
+  }
+
+  /**
    * 查询全部产品数量、已下架、已售罄数量
    * @returns
    */
-  async getStatistics(@Request() req) {
-    const products = await this.productRepository.find({
-      where: { storeId: req.queryParams.store_id },
+  async getStatistics(@Request() req, parameter: any = {}) {
+    const { storeIds } = await this.resolveStoreIds(req, parameter);
+    if (storeIds && storeIds.length === 0) {
+      return { productCount: 0, downActiveCount: 0, soldOutCount: 0 };
+    }
+    const scopeFilter: any = storeIds ? { storeId: In(storeIds) } : {};
+    const productCount = await this.productRepository.count({ where: scopeFilter });
+    const downActiveCount = await this.productRepository.count({
+      where: { ...scopeFilter, isActive: 2 },
     });
-    const productCount = products.length; //商品总数
-    const downActiveCount = products.filter((t) => t.isActive == 2)?.length; // 已下架
-    const spec = await this.productSpecRepository.find({
-      where: { productId: In(products.map((t) => t.id)), stock: 0 },
-    });
-    const soldOutCount = spec.length; // 已售罄
+    let soldOutQuery = this.productSpecRepository
+      .createQueryBuilder('pspec')
+      .innerJoin(ProductEntity, 'product', 'product.id = pspec.product_id')
+      .where('pspec.stock = 0');
+    if (storeIds) {
+      soldOutQuery = soldOutQuery.andWhere('product.store_id IN (:...storeIds)', {
+        storeIds,
+      });
+    }
+    const soldOutCount = await soldOutQuery.getCount();
     return {
       productCount,
       downActiveCount,
@@ -498,82 +539,182 @@ export class ProductService {
     };
   }
 
+  /***
+   * 平台端列表补充商家、门店名称
+   */
+  private async loadStoreMap(products: ProductEntity[]): Promise<Map<number, any>> {
+    const storeIds = [
+      ...new Set(products.map((item) => item.storeId).filter((id) => !!id)),
+    ];
+    const storeMap = new Map<number, any>();
+    if (storeIds.length === 0) {
+      return storeMap;
+    }
+    const stores = await this.productRepository.manager.find(StoreEntity, {
+      where: { id: In(storeIds) },
+    });
+    const businessIds = [
+      ...new Set(stores.map((item) => item.business_id).filter((id) => !!id)),
+    ];
+    const businesses = businessIds.length
+      ? await this.productRepository.manager.find(BusinessEntity, {
+          where: { id: In(businessIds) },
+        })
+      : [];
+    const businessMap = new Map(businesses.map((item) => [item.id, item]));
+    stores.forEach((store) => {
+      storeMap.set(store.id, {
+        storeName: store.storeName,
+        businessName: businessMap.get(store.business_id)?.title || '',
+      });
+    });
+    return storeMap;
+  }
+
   /**
    * 查询产品列表
    * @param parameter 查询条件
+   * @param req 请求上下文，用于区分平台端与商家端的数据范围
    * @returns list
    */
-  async pageQuery(parameter: any): Promise<any> {
+  async pageQuery(parameter: any, req?: any): Promise<any> {
     try {
-      const [pageIndex, pageSize] = [parameter.page, parameter.size];
-      let qb = await this.productRepository
-        .createQueryBuilder('product')
-        .innerJoinAndMapMany(
-          'product.group',
-          ProductGroupRelationEntity,
-          'pgr',
-          'product.id=pgr.product_id',
-        )
-        .innerJoinAndMapMany(
-          'product.specs',
-          ProductSpecEntity,
-          'pspec',
-          'product.id=pspec.product_id',
-        )
-        .where(
-          new Brackets((qb) => {
-            if (parameter.productName) {
-              qb.andWhere('product.product_name LIKE :name', {
-                name: `%${parameter.productName}%`,
-              });
-            }
-          }),
-        )
-        .andWhere(
-          new Brackets((qb) => {
-            if (parameter.storeId) {
-              qb.andWhere('product.store_id  = :storeId', {
-                storeId: parameter.storeId,
-              });
-            }
-          }),
-        )
-        .andWhere(
-          new Brackets((qb) => {
-            if (parameter.groupId) {
-              qb.andWhere('pgr.group_id  = :groupId', {
-                groupId: parameter.groupId,
-              });
-            }
-          }),
-        )
-        .andWhere(
-          new Brackets((qb) => {
-            if (parameter.isActive == 2) {
-              qb.andWhere('product.is_active = :isActive', {
-                isActive: parameter.isActive,
-              });
-            }
-          }),
-        )
-        .andWhere(
-          new Brackets((qb) => {
-            if (parameter.isActive == 3) {
-              qb.andWhere('pspec.stock = 0');
-            }
-          }),
-        )
-        // .orderBy(`business.created_at`, 'DESC')
-        .skip((pageIndex - 1) * Number(pageSize))
-        .take(pageSize);
-
-      const [data, count] = await qb.getManyAndCount();
-      return {
-        ...{ content: data },
+      const pageIndex = Number(parameter.page) || 1;
+      const pageSize = Number(parameter.size) || 10;
+      const { isPlatform, storeIds } = await this.resolveStoreIds(req, parameter);
+      const emptyPage = {
+        ...{ content: [] },
         page: pageIndex,
         size: pageSize,
-        totalElements: count,
-        totalPage: Math.ceil(count / pageSize),
+        totalElements: 0,
+        totalPage: 0,
+      };
+      if (storeIds && storeIds.length === 0) {
+        return emptyPage;
+      }
+
+      const conditions: string[] = [];
+      const params: any = {};
+      if (storeIds) {
+        conditions.push('product.store_id IN (:...storeIds)');
+        params.storeIds = storeIds;
+      }
+      const productName = String(parameter.productName || parameter.name || '').trim();
+      if (productName) {
+        conditions.push('product.product_name LIKE :productName');
+        params.productName = `%${productName}%`;
+      }
+      const groupId = toId(parameter.groupId);
+      if (groupId) {
+        const groupSubSql = this.productRepository.manager
+          .createQueryBuilder()
+          .select('1')
+          .from(ProductGroupRelationEntity, 'pgr')
+          .where('pgr.product_id = product.id AND pgr.group_id = :groupId')
+          .getQuery();
+        conditions.push(`EXISTS (${groupSubSql})`);
+        params.groupId = groupId;
+      }
+      const activeStatus = Number(parameter.isActive);
+      if (activeStatus === 2) {
+        conditions.push('product.is_active = :activeStatus');
+        params.activeStatus = activeStatus;
+      } else if (activeStatus === 3) {
+        const soldOutSubSql = this.productRepository.manager
+          .createQueryBuilder()
+          .select('1')
+          .from(ProductSpecEntity, 'pspec')
+          .where('pspec.product_id = product.id AND pspec.stock = 0')
+          .getQuery();
+        conditions.push(`EXISTS (${soldOutSubSql})`);
+      }
+
+      const filterQuery = this.productRepository.createQueryBuilder('product');
+      if (conditions.length > 0) {
+        filterQuery.where(conditions.join(' AND '), params);
+      }
+      const totalElements = await filterQuery.clone().getCount();
+      const idRows = await filterQuery
+        .select('product.id', 'id')
+        .orderBy('product.id', 'DESC')
+        .offset((pageIndex - 1) * pageSize)
+        .limit(pageSize)
+        .getRawMany();
+      const ids = idRows
+        .map((row) => Number(row.id))
+        .filter((id) => Number.isFinite(id) && id > 0);
+      if (ids.length === 0) {
+        return {
+          ...emptyPage,
+          totalElements,
+          totalPage: Math.ceil(totalElements / pageSize),
+        };
+      }
+
+      const products = await this.productRepository.find({ where: { id: In(ids) } });
+      const specs = await this.productSpecRepository.find({
+        where: { productId: In(ids) },
+      });
+      const groupRelations = await this.productRepository.manager.find(
+        ProductGroupRelationEntity,
+        { where: { productId: In(ids) } },
+      );
+      const storeMap = isPlatform ? await this.loadStoreMap(products) : null;
+
+      const productMap = new Map(products.map((item) => [item.id, item]));
+      const specMap = new Map<number, any[]>();
+      specs.forEach((item) => {
+        const list = specMap.get(item.productId) || [];
+        list.push(item);
+        specMap.set(item.productId, list);
+      });
+      const groupMap = new Map<number, any[]>();
+      groupRelations.forEach((item) => {
+        const list = groupMap.get(item.productId) || [];
+        list.push(item);
+        groupMap.set(item.productId, list);
+      });
+
+      const groupIds = [
+        ...new Set(groupRelations.map((item) => item.groupId).filter((id) => !!id)),
+      ];
+      const groups = groupIds.length
+        ? await this.productRepository.manager.find(ProductGroupEntity, {
+            where: { id: In(groupIds) },
+          })
+        : [];
+      const groupNameMap = new Map(
+        groups.map((item) => [item.id, String(item.name || '')]),
+      );
+
+      const content = ids
+        .map((id) => {
+          const product = productMap.get(id);
+          if (!product) {
+            return null;
+          }
+          const item: any = product;
+          item.specs = specMap.get(id) || [];
+          item.group = groupMap.get(id) || [];
+          item.groupNames = item.group
+            .map((rel: any) => groupNameMap.get(rel.groupId))
+            .filter((name: string) => !!name)
+            .join('、');
+          if (storeMap) {
+            const store = storeMap.get(product.storeId);
+            item.storeName = store ? store.storeName : '';
+            item.businessName = store ? store.businessName : '';
+          }
+          return item;
+        })
+        .filter((item) => !!item);
+
+      return {
+        ...{ content },
+        page: pageIndex,
+        size: pageSize,
+        totalElements,
+        totalPage: Math.ceil(totalElements / pageSize),
       };
     } catch (error) {
       Logger.error(`查询分页列表失败，原因：${JSON.stringify(error)}`);
@@ -858,7 +999,10 @@ export class ProductService {
           // 更新产品实体
           product.productName = dto.productName;
           product.description = dto.description;
-          product.storeId = dto.storeId;
+          // 平台端请求不会经 axios 拦截器注入门店，缺省时保留商品原门店，避免把商品从门店上摘掉
+          if (dto.storeId) {
+            product.storeId = dto.storeId;
+          }
           product.imageUrl = dto.imageUrl.map((t) => t).toString();
           product.categoryId = dto.categories[dto.categories.length - 1];
           product.status = ProductAuditStatusEnum.SUCCESS; // 默认审核通过

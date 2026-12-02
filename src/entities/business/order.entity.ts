@@ -213,7 +213,7 @@ export class OrderEntity extends BusinessBaseEntity {
   payMethod: string;
 
   // 支付状态（普通索引）
-  @Index('idx_order_status') // 对应 idx_order_status 索引
+  @Index('idx_order_pay_status')
   @Column({
     name: 'pay_status',
     type: 'tinyint',
@@ -222,7 +222,8 @@ export class OrderEntity extends BusinessBaseEntity {
   })
   payStatus: PayStatus;
 
-  // 订单状态
+  // 订单状态（普通索引）
+  @Index('idx_order_status')
   @Column({
     name: 'order_status',
     type: 'tinyint',

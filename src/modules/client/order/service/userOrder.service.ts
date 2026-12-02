@@ -1,11 +1,19 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectConnection, InjectRepository } from '@nestjs/typeorm';
-import { Connection, Repository } from 'typeorm';
+import { Connection, In, Repository } from 'typeorm';
 import { OrderEntity, OrderStatus } from '../../../../entities/business/order.entity';
 import { OrderItemEntity } from '../../../../entities/business/order_item.entity';
 import { WxPayService } from '../../pay/service/wxpay.service';
 import { ChatGateway } from '../../../../gateway/chat.gateway';
 import { StoreEntity } from '../../../../entities/store/store.entity';
+import { ProductEntity } from '../../../../entities/product/product.entity';
+import { ProductSpecEntity } from '../../../../entities/product/product_spec.entity';
+import { StoreDeliveryAreaEntity } from '../../../../entities/store/store_deliveryarea.entity';
+import {
+  ProductAuditStatusEnum,
+  ProductSaleStatusEnum,
+  StoreStatusEnum,
+} from '../../../../enum/business_enum';
 
 @Injectable()
 export class UserOrderService {
@@ -16,6 +24,12 @@ export class UserOrderService {
     private orderItemRepo: Repository<OrderItemEntity>,
      @InjectRepository(StoreEntity)
     private storeRepo: Repository<StoreEntity>,
+    @InjectRepository(ProductEntity)
+    private productRepo: Repository<ProductEntity>,
+    @InjectRepository(ProductSpecEntity)
+    private productSpecRepo: Repository<ProductSpecEntity>,
+    @InjectRepository(StoreDeliveryAreaEntity)
+    private deliveryAreaRepo: Repository<StoreDeliveryAreaEntity>,
     @InjectConnection() // 核心：添加这个装饰器
     private readonly connection: Connection,
     private readonly wxPayService: WxPayService,
@@ -29,28 +43,148 @@ export class UserOrderService {
    * @returns
    */
   async create(userId: number, body: any) {
+    // 1. 解析并校验商品明细
+    let goodsItems: any[] = [];
+    try {
+      goodsItems = JSON.parse(body.goods);
+    } catch (e) {
+      throw new BadRequestException('商品数据格式错误');
+    }
+    if (!Array.isArray(goodsItems) || goodsItems.length === 0) {
+      throw new BadRequestException('订单商品不能为空');
+    }
+
+    // 2. 门店校验（必须营业中且上线）
+    const store = await this.storeRepo.findOne({
+      where: { id: Number(body.storeId) },
+    });
+    if (!store) {
+      throw new BadRequestException('门店不存在');
+    }
+    if (Number(store.status) !== StoreStatusEnum.ONLINE) {
+      throw new BadRequestException('门店当前未营业，无法下单');
+    }
+
+    // 3. 商品/规格校验，服务端重算价格（不信任前端金额）
+    const productIds = [...new Set(goodsItems.map((i) => Number(i.productId)))];
+    const [products, specs] = await Promise.all([
+      this.productRepo.find({ where: { id: In(productIds) } }),
+      this.productSpecRepo.find({ where: { productId: In(productIds) } }),
+    ]);
+    const productMap = new Map(products.map((p) => [p.id, p]));
+    const specMap = new Map(specs.map((s) => [s.id, s]));
+
+    let goodsTotalCents = 0;
+    const itemSnapshots = goodsItems.map((item) => {
+      const count = Number(item.count);
+      if (!Number.isInteger(count) || count <= 0 || count > 999) {
+        throw new BadRequestException('商品数量不正确');
+      }
+      const product = productMap.get(Number(item.productId));
+      if (!product || Number(product.storeId) !== store.id) {
+        throw new BadRequestException('商品不属于当前门店');
+      }
+      if (
+        Number(product.isActive) !== ProductSaleStatusEnum.UPSALE ||
+        Number(product.status) !== ProductAuditStatusEnum.SUCCESS
+      ) {
+        throw new BadRequestException(`商品「${product.productName}」已下架`);
+      }
+      const spec =
+        specMap.get(Number(item.specId)) ||
+        specs.find(
+          (s) =>
+            s.productId === product.id &&
+            !!item.specName &&
+            s.name === item.specName,
+        );
+      if (!spec || Number(spec.productId) !== product.id) {
+        throw new BadRequestException(
+          `商品「${product.productName}」规格不存在`,
+        );
+      }
+      if (Number(spec.isActive) !== ProductSaleStatusEnum.UPSALE) {
+        throw new BadRequestException(
+          `商品「${product.productName}」当前规格已下架`,
+        );
+      }
+      if (spec.stock != null && Number(spec.stock) < count) {
+        throw new BadRequestException(`商品「${product.productName}」库存不足`);
+      }
+      const price = Number(spec.price);
+      if (isNaN(price) || price < 0) {
+        throw new BadRequestException(
+          `商品「${product.productName}」价格异常`,
+        );
+      }
+      goodsTotalCents += Math.round(price * 100) * count;
+      return {
+        productId: product.id,
+        productName: product.productName,
+        specId: spec.id,
+        specName: item.specName || spec.name || '',
+        price,
+        count,
+        imageUrl: ((product.imageUrl || '').split(',')[0] || '').trim(),
+        attributes: item.attributes || null,
+        packingFee: Number(spec.packingPrice) || 0,
+      };
+    });
+    const goodsTotal = goodsTotalCents / 100;
+
+    // 4. 配送费/起送价取门店启用中的最低配送区域（与首页列表展示口径一致）
+    const deliveryArea = await this.deliveryAreaRepo
+      .createQueryBuilder('da')
+      .where('da.storeId = :storeId', { storeId: store.id })
+      .andWhere('da.status = 1')
+      .orderBy('da.deliveryFee', 'ASC')
+      .getOne();
+    const deliveryFee = deliveryArea ? Number(deliveryArea.deliveryFee) || 0 : 0;
+    const minOrderAmount = deliveryArea
+      ? Number(deliveryArea.minOrderAmount) || 0
+      : 0;
+
+    if (goodsTotal < minOrderAmount) {
+      throw new BadRequestException(
+        `未达起送价，还差￥${(minOrderAmount - goodsTotal).toFixed(2)}`,
+      );
+    }
+
+    const discount = 0;
+    const couponDiscount = 0;
+    const finalTotal = Math.max(
+      0,
+      Number((goodsTotal + deliveryFee).toFixed(2)),
+    );
+
+    // 5. 前端展示金额与服务端重算不一致：价格已变更或请求被篡改
+    const clientFinal = Number(body.finalTotal);
+    if (!isNaN(clientFinal) && Math.abs(clientFinal - finalTotal) > 0.005) {
+      throw new BadRequestException('订单金额已更新，请返回购物车重新确认');
+    }
+
     const queryRunner = this.connection.createQueryRunner();
     await queryRunner.connect();
     await queryRunner.startTransaction();
     try {
       const orderNo = Date.now() + '' + Math.floor(Math.random() * 10000);
 
-      // 1. 创建订单
+      // 6. 创建订单（金额全部使用服务端计算结果）
       const order = this.orderRepo.create({
         orderNo,
         userId,
-        storeId: body.storeId,
-        storeName: body.storeName,
+        storeId: store.id,
+        storeName: store.storeName,
         addressId: body.addressId,
         addressName: body.addressName,
         addressPhone: body.addressPhone,
         addressDetail: body.addressDetail,
         deliveryTime: body.deliveryTime,
-        goodsTotal: body.goodsTotal,
-        deliveryFee: body.deliveryFee,
-        discount: body.discount,
-        couponDiscount: body.couponDiscount,
-        finalTotal: body.finalTotal,
+        goodsTotal,
+        deliveryFee,
+        discount,
+        couponDiscount,
+        finalTotal,
         remark: body.remark,
         payMethod: body.payMethod,
         payStatus: 0,
@@ -59,16 +193,20 @@ export class UserOrderService {
 
       const savedOrder = await queryRunner.manager.save(OrderEntity, order);
 
-      // 2. 创建订单项
-      const items = JSON.parse(body.goods).map((item) =>
+      // 7. 创建订单项（含规格/属性/图片/打包费快照）
+      const items = itemSnapshots.map((item) =>
         this.orderItemRepo.create({
           orderId: savedOrder.id,
           orderNo: savedOrder.orderNo,
           productId: item.productId,
           productName: item.productName,
+          specId: item.specId,
           specName: item.specName,
           price: item.price,
           count: item.count,
+          imageUrl: item.imageUrl,
+          attributes: item.attributes,
+          packingFee: item.packingFee,
         }),
       );
 

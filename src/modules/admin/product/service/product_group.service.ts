@@ -6,6 +6,7 @@ import { ProductGroupRelationEntity } from '../../../../entities/product/product
 import { ProductEntity } from '../../../../entities/product/product.entity';
 import { ProductSpecEntity } from '../../../../entities/product/product_spec.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
+import { resolveStoreScope, toId } from '../../../../utils/store-scope';
 
 @Injectable()
 export class ProductGroupService {
@@ -21,7 +22,8 @@ export class ProductGroupService {
    */
   async pageQuery(@Request() req,parameter: any): Promise<any> {
     try {
-      console.log('打印请求参数==='+req.storeQuery,req.queryParams)  
+      const scope = resolveStoreScope(req);
+      const storeId = scope.isPlatform ? toId(parameter.storeId) : scope.storeId;
       const [pageIndex, pageSize] = [parameter.page, parameter.size];
       let qb = await this.productGroupRepository
         .createQueryBuilder('productGroup')
@@ -41,8 +43,8 @@ export class ProductGroupService {
           }),
         ).andWhere(
           new Brackets((qb) => {
-            if (parameter.storeId) {
-              qb.andWhere('productGroup.store_id  = :store_id',req.queryParams);
+            if (storeId) {
+              qb.andWhere('productGroup.store_id  = :store_id', { store_id: storeId });
             }
           }),
         )
@@ -71,6 +73,14 @@ export class ProductGroupService {
    * 查询全部分组
    */
   async productGroupAll(@Request() req,params: any): Promise<any> {
+    const scope = resolveStoreScope(req);
+    const storeId = scope.isPlatform ? toId(params && params.storeId) : scope.storeId;
+    // 分组是门店维度的数据，平台端未选门店时没有意义，返回空列表而不是拼出 store_id = NULL
+    if (!storeId) {
+      return {
+        ...{ content: [] },
+      };
+    }
     try {
       const queryBuilder = this.productGroupRepository
         .createQueryBuilder('a') // 使用 'a' 作为 product_group 表的别名
@@ -78,7 +88,7 @@ export class ProductGroupService {
         .leftJoin(ProductGroupRelationEntity, 'b', 'a.id = b.group_id') // 使用 'b' 作为 product_group_relation 表的别名
         .leftJoin(ProductEntity, 'c', 'b.product_id=c.id')
         .leftJoin(ProductSpecEntity, 'd', 'c.id=d.product_id')
-        .where('a.store_id = :store_id', req.queryParams); // 添加业务 ID 过滤条件
+        .where('a.store_id = :store_id', { store_id: storeId }); // 添加业务 ID 过滤条件
       // 已下架
       if (params.isActive == 2) {
         queryBuilder.andWhere('c.is_active = :isActive', {
@@ -98,6 +108,7 @@ export class ProductGroupService {
       };
     } catch (error) {
       Logger.error('查询品类失败，原因：' + error);
+      throw new HttpException('查询分组失败', HttpStatus.INTERNAL_SERVER_ERROR);
     }
   }
 
@@ -156,8 +167,12 @@ export class ProductGroupService {
   /**
    * 查询门店分组菜单
    */
-  async fetchProductGroup(@Request() req): Promise<ProductGroupEntity[]> {
-    console.log('打印请求参数==='+req.storeQuery,req.queryParams)
-    return await this.productGroupRepository.find({ where : {storeId:req.queryParams.store_id} });
+  async fetchProductGroup(@Request() req, storeIdFromQuery?): Promise<ProductGroupEntity[]> {
+    const scope = resolveStoreScope(req);
+    const storeId = scope.isPlatform ? toId(storeIdFromQuery) : scope.storeId;
+    if (!storeId) {
+      return [];
+    }
+    return await this.productGroupRepository.find({ where : {storeId} });
   }
 }
