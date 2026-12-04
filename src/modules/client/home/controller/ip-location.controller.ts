@@ -97,16 +97,25 @@ export class IpLocationController {
               const addressComponent = regeocode.addressComponent;
               street = addressComponent.street || addressComponent.township || '';
               
-              // 如果是GPS定位，从逆地理编码结果获取省市区
+              // GPS定位直接采用逆地理编码的省市区；IP定位仅补齐缺失项（AMap IP接口对直辖市常缺district）
+              const regeoCity = Array.isArray(addressComponent.city) ? addressComponent.city[0] || '' : (addressComponent.city || '');
               if (inputLat && inputLng) {
                 province = addressComponent.province || '';
-                city = Array.isArray(addressComponent.city) ? addressComponent.city[0] || '' : (addressComponent.city || '');
+                city = regeoCity;
                 // 对于直辖市，city可能为空，使用province作为city
                 if (!city && province) {
                   city = province;
                 }
                 district = addressComponent.district || '';
                 adcode = addressComponent.adcode || '';
+              } else {
+                province = province || addressComponent.province || '';
+                city = city || regeoCity;
+                if (!city && province) {
+                  city = province;
+                }
+                district = district || addressComponent.district || '';
+                adcode = adcode || addressComponent.adcode || '';
               }
               
               // 获取小区/楼栋信息

@@ -9,6 +9,7 @@ import { StoreEntity } from '../../../../entities/store/store.entity';
 import { ProductEntity } from '../../../../entities/product/product.entity';
 import { ProductSpecEntity } from '../../../../entities/product/product_spec.entity';
 import { StoreDeliveryAreaEntity } from '../../../../entities/store/store_deliveryarea.entity';
+import { UserEntity } from '../../../../entities/admin/t_user.entity';
 import {
   ProductAuditStatusEnum,
   ProductSaleStatusEnum,
@@ -506,16 +507,27 @@ export class UserOrderService {
       cancelReason: refundData.reason,
     });
 
-    // 通知商家
-    this.chatGateway.server
-      .to(`user_${order.storeId}`)
-      .emit('refund_applied', {
-        orderId,
-        orderNo: order.orderNo,
-        reason: refundData.reason,
-        refundAmount: refundData.refundAmount || order.finalTotal,
-        timestamp: new Date(),
-      });
+    // 通知商家：房间按商家用户ID（store -> business_id -> t_user），与新订单推送口径一致
+    const store = await this.storeRepo.findOne({
+      where: { id: order.storeId },
+      select: ['business_id'],
+    });
+    if (store && store.business_id) {
+      const merchantUser = await this.connection
+        .getRepository(UserEntity)
+        .findOne({ where: { business_id: store.business_id }, select: ['id'] });
+      if (merchantUser) {
+        this.chatGateway.server
+          .to(`user_${merchantUser.id}`)
+          .emit('refund_applied', {
+            orderId,
+            orderNo: order.orderNo,
+            reason: refundData.reason,
+            refundAmount: refundData.refundAmount || order.finalTotal,
+            timestamp: new Date(),
+          });
+      }
+    }
 
     return { success: true, message: '退款申请已提交' };
   }

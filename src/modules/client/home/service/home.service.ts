@@ -79,6 +79,11 @@ export class HomeService {
         });
       }
 
+      // 仅展示营业中/暂停营业的门店，与详情接口口径一致
+      qb.andWhere('store.status IN (:...visibleStatus)', {
+        visibleStatus: [StoreStatusEnum.ONLINE, StoreStatusEnum.PAUSE],
+      });
+
       const [stores, count] = await qb.getManyAndCount();
 
       if (stores.length === 0) {
@@ -209,6 +214,11 @@ export class HomeService {
         } else if (storeHours.length > 0) {
           status = '今日休息';
           nextOpenTime = this.getNextOpenTime(storeHours, currentDay);
+        }
+
+        // 暂停营业的门店，无论营业时间一律按休息中展示
+        if (Number(store.status) === StoreStatusEnum.PAUSE) {
+          status = '休息中';
         }
 
         // ====================== 距离计算 ======================
@@ -521,6 +531,10 @@ export class HomeService {
 
     // 查询今日营业时间状态
     const todayStatus = await this.getTodayStatus(storeId);
+    const isPaused = Number(store.status) === StoreStatusEnum.PAUSE;
+    // 真实可下单状态：营业中 且 在营业时间内
+    const isOpen =
+      Number(store.status) === StoreStatusEnum.ONLINE && todayStatus.isOpen;
 
     return {
       storeInfo: {
@@ -530,6 +544,7 @@ export class HomeService {
         phone: store.contactInfo,
         address: store.detail_address,
         notice: store.remark,
+        status: store.status,
         monthly_sales: 9999,
         delivery_time: estimatedTime,
         delivery_fee: minDeliveryFee,
@@ -539,8 +554,8 @@ export class HomeService {
               .map((h) => `${h.startTime}-${h.endTime}`)
               .join(', ')
           : '09:00-22:00',
-        business_status: todayStatus.status,
-        is_open: todayStatus.isOpen,
+        business_status: isPaused ? '休息中' : todayStatus.status,
+        is_open: isOpen,
         delivery_areas: deliveryAreas.map((a) => ({
           id: a.id,
           areaName: a.areaName,
@@ -550,7 +565,7 @@ export class HomeService {
         })),
       },
       categories: groupWithProducts,
-      isOpen: store.status === StoreStatusEnum.ONLINE && todayStatus.isOpen,
+      isOpen,
       emptyTip: groupWithProducts.every((g) => g.goods.length === 0) ? '该门店暂无在售商品' : '',
     };
   }
