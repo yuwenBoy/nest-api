@@ -26,6 +26,13 @@ export class HomeController {
     return this.homeService.pageQuery(query);
   }
 
+  // 获取门店经营范围分类（二级分类，用于首页门店筛选）
+  @Post('categoryList')
+  @HttpCode(200)
+  async categoryList(): Promise<any> {
+    return this.homeService.getStoreCategories();
+  }
+
   @Post('storeDetail')
   @HttpCode((HttpStatus.OK))
   async getStoreDetail(@Body() query):Promise<any>{

@@ -44,7 +44,13 @@ export class userOrderController {
   @Post('list')
   async orderList(@Body() body,@CurrentUser() userInfo: any) {
     const userId = userInfo.userId;
-    return await this.orderService.getList(userId,body.status);
+    return await this.orderService.getList(
+      userId,
+      body.status,
+      body.page,
+      body.pageSize,
+      body.statusList,
+    );
   }
   /**
    * 取消订单

@@ -96,14 +96,62 @@ export class StoreController {
   
 
   /**
-   * 获取门店信息
-   * @param dto 
-   */
+  * 获取门店信息
+  * @param dto
+  */
   @Post('getShopInfo')
   async getShopInfo(@Body() dto: any): Promise<any> {
     const storeId = dto.storeId;
     const result = await this.storeService.getStoreInfo(storeId);
     return result;
+  }
+
+  /**
+   * 更新门店公告
+   */
+  @ApiOperation({ summary: '更新门店公告' })
+  @Post('updateNotice')
+  async updateNotice(@Body() dto: any): Promise<any> {
+    return this.storeService.updateNotice(dto);
+  }
+
+  /**
+   * 更新门店简介
+   */
+  @ApiOperation({ summary: '更新门店简介' })
+  @Post('updateIntro')
+  async updateIntro(@Body() dto: any): Promise<any> {
+    return this.storeService.updateIntro(dto);
+  }
+
+  /**
+   * 上传门店照片
+   */
+  @ApiOperation({ summary: '上传门店照片' })
+  @Post('uploadPhotos')
+  async uploadPhotos(@Body() dto: any): Promise<any> {
+    return this.storeService.uploadPhotos(dto);
+  }
+
+  /**
+   * 申请解除合作
+   */
+  @ApiOperation({ summary: '申请解除合作' })
+  @Post('applyTerminate')
+  async applyTerminate(
+    @Body() dto: any,
+    @CurrentUser() userInfo: UserInfoDto,
+  ): Promise<any> {
+    return this.storeService.applyTerminate(dto, userInfo.id);
+  }
+
+  /**
+   * 门店调控记录
+   */
+  @ApiOperation({ summary: '门店调控记录' })
+  @Get('getRegulateRecords')
+  async getRegulateRecords(@Query('storeId') storeId: number): Promise<any> {
+    return this.storeService.getRegulateRecords(Number(storeId));
   }
 
    // case 1：立即上线

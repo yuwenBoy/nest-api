@@ -14,12 +14,14 @@ import { OrderItemEntity } from '../../../entities/business/order_item.entity';
 import { ProductSpecAttrRelationEntity } from '../../../entities/product/product_spec_attr_relation.entity';
 import { StoreDeliveryAreaEntity } from '../../../entities/store/store_deliveryarea.entity';
 import { StoreSpecialHoursEntity } from '../../../entities/store/store_special_hours.entity';
+import { BusinessCategoryEntity } from '../../../entities/business/category.entity';
+import { BusinessCategoryRelationEntity } from '../../../entities/business/business_category_relation.entity';
 @Module({
   imports: [
     RouterModule.register([{ path: 'client', module: HomeModule }]),
     TypeOrmModule.forFeature([StoreEntity,ProductGroupEntity,ProductGroupRelationEntity,ProductEntity,
         ProductSpecEntity,ProductSpecAttrRelationEntity,OrderEntity,OrderItemEntity,
-        StoreDeliveryAreaEntity,StoreSpecialHoursEntity]),
+        StoreDeliveryAreaEntity,StoreSpecialHoursEntity,BusinessCategoryEntity,BusinessCategoryRelationEntity]),
   ],
   controllers: [HomeController, IpLocationController],
   providers: [HomeService],

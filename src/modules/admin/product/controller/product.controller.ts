@@ -43,16 +43,16 @@ export class ProductController {
     }
 
    /**
-   * 新建产品
-   */
+  * 新建产品
+  */
    @SkipLog()
    @ApiOperation({ summary: '新建产品' })
    @Post('/create')
-   addUser(@Body() params:SaveProductDto): Promise<ProductEntity> {
+   addUser(@Body() params:SaveProductDto, @CurrentUser() userInfo: UserInfoDto): Promise<ProductEntity> {
      if(params.id>0){
-        return this.productService.update(params);
+        return this.productService.update(params, userInfo);
      }else{
-        return this.productService.create(params);
+        return this.productService.create(params, userInfo);
      }
    }
  

@@ -25,6 +25,9 @@ import { ProductSpecAttrRelationEntity } from '../../../../entities/product/prod
 import { DynamicAttributeValueEntity } from '../../../../entities/admin/dynamic_attribute_value.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { BusinessEntity } from '../../../../entities/business/business.entity';
+import { AuditLogEntity } from '../../../../entities/business/audit_log.entity';
+import { AuditStatusEnum, AuditTargetType } from '../../../../enum/audit_enum';
+import { UserTypeEnum } from '../../../../enum/admin_enum';
 import { resolveStoreScope, toId } from '../../../../utils/store-scope';
 
 @Injectable()
@@ -984,7 +987,7 @@ export class ProductService {
    * @param dto
    * @returns
    */
-  async update(dto: SaveProductDto): Promise<any> {
+  async update(dto: SaveProductDto, userInfo?: any): Promise<any> {
     return this.productRepository.manager.transaction(
       async (transactionalEntityManager) => {
         try {
@@ -1005,11 +1008,38 @@ export class ProductService {
           }
           product.imageUrl = dto.imageUrl.map((t) => t).toString();
           product.categoryId = dto.categories[dto.categories.length - 1];
-          product.status = ProductAuditStatusEnum.SUCCESS; // 默认审核通过
-          product.isActive = ProductSaleStatusEnum.UPSALE;
+          // 审核状态处理：平台用户编辑直接生效；商家编辑未过审商品重新进入审核
+          // 售卖状态保持原值，编辑不再强制上架
+          const isPlatformUser =
+            Number(userInfo && userInfo.userType) === UserTypeEnum.SYSTEMUSER;
+          if (isPlatformUser) {
+            product.status = ProductAuditStatusEnum.SUCCESS;
+          } else if (product.status !== ProductAuditStatusEnum.SUCCESS) {
+            product.status = ProductAuditStatusEnum.APPLYIN; // 重新进入审核
+          }
 
           // 保存产品表数据
           const savedProduct = await transactionalEntityManager.save(product);
+
+          // 商家编辑未过审商品时，重新写入审核日志
+          if (!isPlatformUser && product.status === ProductAuditStatusEnum.APPLYIN) {
+            const auditLog = transactionalEntityManager.create(AuditLogEntity, {
+              targetId: savedProduct.id,
+              targetType: AuditTargetType.PRODUCT,
+              status: AuditStatusEnum.PENDING,
+              beforeData: null,
+              afterData: {
+                productName: dto.productName,
+                description: dto.description,
+                imageUrl: dto.imageUrl,
+                storeId: product.storeId,
+                groupId: dto.groupId,
+                categories: dto.categories,
+              },
+              applicantId: (userInfo && userInfo.id) || null,
+            });
+            await transactionalEntityManager.save(auditLog);
+          }
 
           // 更新产品分组关联表
           await transactionalEntityManager.delete(ProductGroupRelationEntity, {
@@ -1231,10 +1261,14 @@ export class ProductService {
    * @param dto
    * @returns
    */
-  async create(dto: SaveProductDto): Promise<ProductEntity> {
+  async create(dto: SaveProductDto, userInfo?: any): Promise<ProductEntity> {
     return this.productRepository.manager.transaction(
       async (transactionalEntityManager) => {
         try {
+          // 平台用户创建的商品直接审核通过；商家创建的商品需经平台审核
+          const isPlatformUser =
+            Number(userInfo && userInfo.userType) === UserTypeEnum.SYSTEMUSER;
+
           // 创建产品实体
           const product = transactionalEntityManager.create(ProductEntity, {
             productName: dto.productName,
@@ -1242,12 +1276,34 @@ export class ProductService {
             storeId: dto.storeId,
             imageUrl: dto.imageUrl.map((t) => t).toString(),
             categoryId: dto.categories[dto.categories.length - 1],
-            status: ProductAuditStatusEnum.SUCCESS, // 默认审核通过
+            status: isPlatformUser
+              ? ProductAuditStatusEnum.SUCCESS // 平台创建直接审核通过
+              : ProductAuditStatusEnum.APPLYIN, // 商家创建进入审核
             isActive: ProductSaleStatusEnum.UPSALE,
           });
 
           // 保存产品表数据
           const savedProduct = await transactionalEntityManager.save(product);
+
+          // 商家创建商品时写入审核日志，等待平台审核
+          if (!isPlatformUser) {
+            const auditLog = transactionalEntityManager.create(AuditLogEntity, {
+              targetId: savedProduct.id,
+              targetType: AuditTargetType.PRODUCT,
+              status: AuditStatusEnum.PENDING,
+              beforeData: null,
+              afterData: {
+                productName: dto.productName,
+                description: dto.description,
+                imageUrl: dto.imageUrl,
+                storeId: dto.storeId,
+                groupId: dto.groupId,
+                categories: dto.categories,
+              },
+              applicantId: (userInfo && userInfo.id) || null,
+            });
+            await transactionalEntityManager.save(auditLog);
+          }
 
           // 创建产品分组关联表实体
           const productGroupRelation = transactionalEntityManager.create(
@@ -1484,30 +1540,40 @@ export class ProductService {
    * @returns
    */
   async delete(ids: any): Promise<any> {
-    Logger.log(`【批量删除角色】请求参数：${JSON.stringify(ids)}`);
+    Logger.log(`【批量删除产品】请求参数：${JSON.stringify(ids)}`);
+    const idList = (Array.isArray(ids) ? ids : [ids])
+      .map((id) => Number(id))
+      .filter((id) => !isNaN(id));
+    if (idList.length === 0) {
+      return false;
+    }
     try {
-      // // 查询角色是否有关联的模块
-      // let roleModuleEntity = await this.deptRepository.query(`select m.name,rm.* from t_role_module rm inner join t_module m on rm.t_module_id = m.id where rm.t_role_id IN (${ids})`);
+      return await this.productRepository.manager.transaction(
+        async (transactionalEntityManager) => {
+          // 清理商品关联数据
+          await transactionalEntityManager.delete(ProductSpecAttrRelationEntity, {
+            productId: In(idList),
+          });
+          await transactionalEntityManager.delete(ProductSpecEntity, {
+            productId: In(idList),
+          });
+          await transactionalEntityManager.delete(ProductGroupRelationEntity, {
+            productId: In(idList),
+          });
+          await transactionalEntityManager.delete(ProductCategoryRelationEntity, {
+            productId: In(idList),
+          });
+          await transactionalEntityManager.delete(ProductDynamicAttributeEntity, {
+            productId: In(idList),
+          });
 
-      // if(roleModuleEntity.length > 0) {
-      //    return `当前角色已有关联的资源，删除失败。`;
-      // }
-
-      // // 查询当前角色是否关联用户
-      // let userRoleModal = await this.userRoleService.getUserByRoleIds(ids);
-      // let name = userRoleModal.map((r=>{return r.name})).toString();
-      // if (userRoleModal.length > 0) {
-      //   return `角色【${name}】已关联账号，删除失败。`;
-      // }
-      let a = await this.productRepository.delete(ids);
-      Logger.log(`【批量删除品类】删除返回数据：${JSON.stringify(a)}`);
-      if (a.affected == 0) {
-        return false;
-      } else {
-        return true;
-      }
+          const a = await transactionalEntityManager.delete(ProductEntity, idList);
+          Logger.log(`【批量删除产品】删除返回数据：${JSON.stringify(a)}`);
+          return a.affected != 0;
+        },
+      );
     } catch (error) {
-      Logger.log(`【批量删除品类】请求失败：${JSON.stringify(error)}`);
+      Logger.log(`【批量删除产品】请求失败：${JSON.stringify(error)}`);
       return false;
     }
   }

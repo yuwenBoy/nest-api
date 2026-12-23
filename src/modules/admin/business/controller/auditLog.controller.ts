@@ -70,7 +70,7 @@ export class AuditLogController {
   @ApiOkResponse({ type: AuditRejectDto, description: '审核通过' })
   @Post('batchPass')
   async pass(@Body() dto: any, @CurrentUser() user:UserInfoDto) {
-    const req =  { ...dto, operatorId: user.id };
+    const req =  { ...dto, operatorId: user.id, operatorName: user.username };
     return this.auditLogService.pass(req);
   }
 }

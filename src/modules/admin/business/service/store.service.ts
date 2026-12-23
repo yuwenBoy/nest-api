@@ -20,6 +20,7 @@ import {
 } from '../../../../enum/business_enum';
 import { AuditLogEntity } from '../../../../entities/business/audit_log.entity';
 import { AuditStatusEnum, AuditTargetType } from '../../../../enum/audit_enum';
+import { UserEntity } from '../../../../entities/admin/t_user.entity';
 
 @Injectable()
 export class StoreService {
@@ -295,7 +296,12 @@ export class StoreService {
       if (!store) {
         throw new NotFoundException('门店不存在');
       }
-      return { ...auditLog, store };
+      // 环境照片列表（uploadPhotos 写入 envPhoto，逗号分隔存储）
+      const photos = (store.envPhoto || '')
+        .split(',')
+        .map((t) => t && t.trim())
+        .filter(Boolean);
+      return { ...auditLog, store, photos };
     } catch (error) {
       Logger.error(`获取门店信息失败，原因：${JSON.stringify(error)}`);
       throw new HttpException(
@@ -303,6 +309,135 @@ export class StoreService {
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
+  }
+
+  /**
+   * 更新门店公告
+   */
+  async updateNotice(dto: any): Promise<any> {
+    const store = await this.storeRepository.findOne({
+      where: { id: dto.storeId },
+    });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    store.notice = dto.notice || '';
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
+    return { success: true, message: '公告已更新' };
+  }
+
+  /**
+   * 更新门店简介
+   */
+  async updateIntro(dto: any): Promise<any> {
+    const store = await this.storeRepository.findOne({
+      where: { id: dto.storeId },
+    });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    store.remark = dto.intro || '';
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
+    return { success: true, message: '简介已更新' };
+  }
+
+  /**
+   * 上传门店照片（追加到环境照片 envPhoto，逗号分隔存储）
+   */
+  async uploadPhotos(dto: any): Promise<any> {
+    const store = await this.storeRepository.findOne({
+      where: { id: dto.storeId },
+    });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    const photos = Array.isArray(dto.photos) ? dto.photos : [dto.photos];
+    const exists = (store.envPhoto || '')
+      .split(',')
+      .map((t) => t && t.trim())
+      .filter(Boolean);
+    for (const photo of photos) {
+      if (photo && !exists.includes(photo)) {
+        exists.push(photo);
+      }
+    }
+    store.envPhoto = exists.join(',');
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
+    return { success: true, message: '照片上传成功' };
+  }
+
+  /**
+   * 申请解除合作（提交平台审核，审核通过后门店下线）
+   */
+  async applyTerminate(dto: any, userId: number): Promise<any> {
+    const store = await this.storeRepository.findOne({
+      where: { id: dto.storeId },
+    });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    const auditLog = this.auditRepo.create({
+      targetType: AuditTargetType.STORE_MODIFY,
+      targetId: store.id,
+      status: AuditStatusEnum.PENDING,
+      beforeData: {
+        store: { storeName: store.storeName, status: store.status },
+      },
+      afterData: {
+        applyTerminate: true,
+        reason: dto.reason,
+        store: {
+          storeName: store.storeName,
+          detail_address: store.detail_address,
+        },
+      },
+      applicantId: userId,
+    });
+    await this.auditRepo.save(auditLog);
+    return { success: true, message: '申请已提交，请等待平台审核' };
+  }
+
+  /**
+   * 门店调控记录（来源：门店信息/头像审核记录）
+   */
+  async getRegulateRecords(storeId: number): Promise<any> {
+    const logs = await this.auditRepo.find({
+      where: [
+        { targetType: AuditTargetType.STORE_MODIFY, targetId: storeId },
+        { targetType: AuditTargetType.STORE_AVATAR, targetId: storeId },
+      ],
+      order: { createdAt: 'DESC' },
+    });
+
+    const records = [];
+    for (const log of logs) {
+      const operator = log.operatorId
+        ? await this.storeRepository.manager.findOne(UserEntity, {
+            where: { id: log.operatorId },
+          })
+        : null;
+      // 类型：4 合作解除 / 3 资质审核（门店信息修改）/ 5 其他
+      let type = 5;
+      if (log.afterData && log.afterData.applyTerminate) {
+        type = 4;
+      } else if (log.targetType === AuditTargetType.STORE_MODIFY) {
+        type = 3;
+      }
+      records.push({
+        id: log.id,
+        type,
+        createTime: log.createdAt,
+        content:
+          log.reason ||
+          (type === 4 ? '申请解除合作' : '门店信息修改'),
+        operatorName:
+          (operator && (operator.cname || operator.username)) || '-',
+      });
+    }
+    return records;
   }
 
   /**

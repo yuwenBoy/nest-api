@@ -13,15 +13,21 @@ import {
 } from '@nestjs/typeorm';
 import { BusinessEntity } from '../../../../entities/business/business.entity';
 import { Connection, Repository } from 'typeorm';
-import { StoreStatusEnum } from '../../../../enum/business_enum';
+import {
+  BusinessStatusEnum,
+  ProductAuditStatusEnum,
+  StoreStatusEnum,
+} from '../../../../enum/business_enum';
 import { AuditStatusEnum, AuditTargetType } from '../../../../enum/audit_enum';
 import { BusinessCategoryRelationEntity } from '../../../../entities/business/business_category_relation.entity';
 import { PageListVo } from '../../../common/page/pageList';
 import { UserEntity } from '../../../../entities/admin/t_user.entity';
-import { StoreEntity } from '../../../../entities/store/store.entity';
+import { OfflineType, StoreEntity } from '../../../../entities/store/store.entity';
 import { AuditLogEntity } from '../../../../entities/business/audit_log.entity';
 import { AuditRejectDto } from '../dto/AuditRejectDto';
 import { StoreQualificationEntity } from '../../../../entities/store/store_qualification.entity';
+import { ProductEntity } from '../../../../entities/product/product.entity';
+import { BusinessService } from './business.service';
 
 @Injectable()
 export class AuditLogService {
@@ -30,6 +36,7 @@ export class AuditLogService {
     private readonly auditLogRepository: Repository<AuditLogEntity>,
     @InjectConnection() // 核心：添加这个装饰器
     private readonly connection: Connection,
+    private readonly businessService: BusinessService,
   ) {}
 
   /**
@@ -54,13 +61,15 @@ export class AuditLogService {
           'user1',
           'audit.operatorId = user1.id',
         )
-        // 2. 根据目标类型（1=商家/2=门店/3=骑手）动态关联目标表
+        // 2. 根据目标类型（1=商家/2、3=门店/4=商品/5=骑手）动态关联目标表
         .leftJoin(
           // 动态判断关联的实体表
           parameter.targetType === 1
             ? BusinessEntity
             : parameter.targetType === 2 || parameter.targetType === 3
             ? StoreEntity
+            : parameter.targetType === 4
+            ? ProductEntity
             : UserEntity, // 替换为你的骑手实体类路径
           'target', // 统一别名：target
           'audit.targetId = target.id', // 目标ID关联：audit.target_id = 目标表.id
@@ -79,10 +88,16 @@ export class AuditLogService {
           '(audit.targetType = 2 or audit.targetType = 3) AND audit.targetId = store.id',
         )
         .leftJoinAndMapOne(
+          'audit.product', // 商品数据映射到audit.product
+          ProductEntity,
+          'product',
+          'audit.targetType = 4 AND audit.targetId = product.id',
+        )
+        .leftJoinAndMapOne(
           'audit.rider', // 骑手数据映射到audit.rider
           UserEntity,
           'rider',
-          'audit.targetType = 4 AND audit.targetId = rider.id',
+          'audit.targetType = 5 AND audit.targetId = rider.id',
         )
         // 原有商家分类关联（仅商家类型生效）
         .leftJoinAndMapMany(
@@ -172,7 +187,13 @@ export class AuditLogService {
           'audit.store',
           StoreEntity,
           'store',
-          'audit.targetType = 2 AND audit.targetId = store.id',
+          '(audit.targetType = 2 OR audit.targetType = 3) AND audit.targetId = store.id',
+        )
+        .leftJoinAndMapOne(
+          'audit.product',
+          ProductEntity,
+          'product',
+          'audit.targetType = 4 AND audit.targetId = product.id',
         )
         .where('audit.id = :id', { id })
         .getOne();
@@ -223,7 +244,7 @@ export class AuditLogService {
    * @param dto 审核通过参数
    */
   async pass(dto: any) {
-    const { auditId, operatorId } = dto;
+    const { auditId, operatorId, operatorName } = dto;
 
     const queryRunner = this.connection.createQueryRunner();
     await queryRunner.connect();
@@ -246,70 +267,111 @@ export class AuditLogService {
       log.status = AuditStatusEnum.APPROVED; // 改为审核通过
       log.operatorId = operatorId; // 记录操作人ID
       log.auditAt = new Date(); // 审核时间
-      log.reason = '门店通过审核';
+      log.reason =
+        log.targetType === AuditTargetType.BUSINESS
+          ? '商家入驻审核通过'
+          : log.targetType === AuditTargetType.PRODUCT
+          ? '商品审核通过'
+          : log.afterData && log.afterData.applyTerminate
+          ? '门店注销审核通过'
+          : '门店通过审核';
       await queryRunner.manager.save(AuditLogEntity, log);
-      const store = await queryRunner.manager.findOne(StoreEntity, {
-        where: { id: log.targetId },
-      });
-      if (log.targetType === 2) {
+
+      if (log.targetType === AuditTargetType.BUSINESS) {
+        // 商家入驻审核通过：创建收款账户/登录账号/角色并激活商家
+        await this.businessService.approveBusinessForAudit(
+          queryRunner.manager,
+          log,
+          operatorName || 'admin',
+        );
+      } else if (log.targetType === AuditTargetType.STORE_MODIFY) {
+        const store = await queryRunner.manager.findOne(StoreEntity, {
+          where: { id: log.targetId },
+        });
         if (store) {
-          store.status = StoreStatusEnum.AUDIT_APPROVED; // 门店改为审核通过
-          store.updatedAt = new Date();
+          if (log.afterData && log.afterData.applyTerminate) {
+            // 门店注销申请审核通过：门店下线（商家主动），不再同步资料
+            store.status = StoreStatusEnum.OFFLINE;
+            store.offlineType = OfflineType.ACTIVE;
+          } else {
+            store.status = StoreStatusEnum.AUDIT_APPROVED; // 门店改为审核通过
 
-          if (log.afterData && typeof log.afterData === 'object') {
-            // 示例：根据你的afterData结构，同步门店字段（按需调整）
-            store.storeName = log.afterData.store.storeName || store.storeName;
-            store.avatarImg = log.afterData.store.avatarUrl || store.avatarImg;
-            store.detail_address =
-              log.afterData.store.detail_address || store.detail_address;
-            store.district_code =
-              log.afterData.store.district_code || store.district_code;
-            store.envPhoto = log.afterData.store.envPhoto || store.envPhoto;
-            store.doorPhoto = log.afterData.store.doorPhoto || store.doorPhoto;
-            store.latitude = log.afterData.store.latitude || store.latitude;
-            store.longitude = log.afterData.store.longitude || store.longitude;
+            if (log.afterData && typeof log.afterData === 'object') {
+              // 示例：根据你的afterData结构，同步门店字段（按需调整）
+              if (log.afterData.store) {
+                store.storeName = log.afterData.store.storeName || store.storeName;
+                store.avatarImg = log.afterData.store.avatarUrl || store.avatarImg;
+                store.detail_address =
+                  log.afterData.store.detail_address || store.detail_address;
+                store.district_code =
+                  log.afterData.store.district_code || store.district_code;
+                store.envPhoto = log.afterData.store.envPhoto || store.envPhoto;
+                store.doorPhoto = log.afterData.store.doorPhoto || store.doorPhoto;
+                store.latitude = log.afterData.store.latitude || store.latitude;
+                store.longitude = log.afterData.store.longitude || store.longitude;
+              }
+            }
           }
-
+          store.updatedAt = new Date();
           await queryRunner.manager.save(StoreEntity, store);
         }
 
-        const storeQualification = new StoreQualificationEntity();
-        storeQualification.storeId = log.targetId;
-        storeQualification.licenseType = log.afterData.licenseInfo.license_type;
-        storeQualification.licenseNo = log.afterData.licenseInfo.license_no;
-        storeQualification.companyName = log.afterData.licenseInfo.company_name;
-        storeQualification.legalPerson = log.afterData.licenseInfo.legal_person;
-        storeQualification.licensePic = log.afterData.licenseInfo.license_pic;
-        storeQualification.isLongTerm = log.afterData.licenseInfo.isLongTerm;
-        storeQualification.licensePlan = log.afterData.licenseInfo.license_plan;
-        storeQualification.licenseValidDate =
-          log.afterData.licenseInfo.license_valid_date;
-        storeQualification.isRangDate = log.afterData.permitInfo.is_rang_date;
-        storeQualification.permitType = log.afterData.permitInfo.permit_type;
-        storeQualification.permitNo = log.afterData.permitInfo.permit_no;
-        storeQualification.permitName = log.afterData.permitInfo.permit_name;
-        storeQualification.permitPic = log.afterData.permitInfo.permit_pic;
-        storeQualification.permitExpireDate =
-          log.afterData.permitInfo.permit_expireDate;
-        storeQualification.permitAddress =
-          log.afterData.permitInfo.permit_address;
-        storeQualification.permitMainBusiness =
-          log.afterData.permitInfo.permit_mainBusiness;
-        storeQualification.permitScope = log.afterData.permitInfo.permit_scope;
-        storeQualification.permitLegalPerson =
-          log.afterData.permitInfo.permit_legalPerson;
-        await queryRunner.manager.save(
-          StoreQualificationEntity,
-          storeQualification,
-        );
-
+        // 仅资料修改审核写入资质表（注销申请无 licenseInfo/permitInfo，需判空）
+        if (
+          log.afterData &&
+          !log.afterData.applyTerminate &&
+          log.afterData.licenseInfo &&
+          log.afterData.permitInfo
+        ) {
+          const storeQualification = new StoreQualificationEntity();
+          storeQualification.storeId = log.targetId;
+          storeQualification.licenseType = log.afterData.licenseInfo.license_type;
+          storeQualification.licenseNo = log.afterData.licenseInfo.license_no;
+          storeQualification.companyName = log.afterData.licenseInfo.company_name;
+          storeQualification.legalPerson = log.afterData.licenseInfo.legal_person;
+          storeQualification.licensePic = log.afterData.licenseInfo.license_pic;
+          storeQualification.isLongTerm = log.afterData.licenseInfo.isLongTerm;
+          storeQualification.licensePlan = log.afterData.licenseInfo.license_plan;
+          storeQualification.licenseValidDate =
+            log.afterData.licenseInfo.license_valid_date;
+          storeQualification.isRangDate = log.afterData.permitInfo.is_rang_date;
+          storeQualification.permitType = log.afterData.permitInfo.permit_type;
+          storeQualification.permitNo = log.afterData.permitInfo.permit_no;
+          storeQualification.permitName = log.afterData.permitInfo.permit_name;
+          storeQualification.permitPic = log.afterData.permitInfo.permit_pic;
+          storeQualification.permitExpireDate =
+            log.afterData.permitInfo.permit_expireDate;
+          storeQualification.permitAddress =
+            log.afterData.permitInfo.permit_address;
+          storeQualification.permitMainBusiness =
+            log.afterData.permitInfo.permit_mainBusiness;
+          storeQualification.permitScope = log.afterData.permitInfo.permit_scope;
+          storeQualification.permitLegalPerson =
+            log.afterData.permitInfo.permit_legalPerson;
+          await queryRunner.manager.save(
+            StoreQualificationEntity,
+            storeQualification,
+          );
+        }
+      } else if (log.targetType === AuditTargetType.STORE_AVATAR) {
         // 修改门店头像
-      } else if (log.targetType === 3) {
+        const store = await queryRunner.manager.findOne(StoreEntity, {
+          where: { id: log.targetId },
+        });
         if (store) {
           Logger.log('门店头像修改成功');
           store.updatedAt = new Date();
           store.avatarImg = log.afterData.store.avatarUrl || store.avatarImg;
           await queryRunner.manager.save(StoreEntity, store);
+        }
+      } else if (log.targetType === AuditTargetType.PRODUCT) {
+        // 商品审核通过：商品可上架售卖
+        const product = await queryRunner.manager.findOne(ProductEntity, {
+          where: { id: log.targetId },
+        });
+        if (product) {
+          product.status = ProductAuditStatusEnum.SUCCESS;
+          await queryRunner.manager.save(ProductEntity, product);
         }
       }
       // 提交事务
@@ -357,27 +419,64 @@ export class AuditLogService {
         );
       }
 
-      // 2. 查询关联门店
-      const store = await queryRunner.manager.findOne(StoreEntity, {
-        where: { id: auditLog.targetId }, // 审核记录关联门店ID
-      });
-
-      if (!store) {
-        throw new NotFoundException(
-          `审核记录关联的门店ID: ${auditLog.targetId} 不存在`,
-        );
-      }
-
-      // 3. 更新审核记录（标记驳回 + 存储结构化驳回原因）
+      // 2. 更新审核记录（标记驳回 + 存储结构化驳回原因）
       auditLog.status = AuditStatusEnum.REJECTED; // 审核驳回
       auditLog.reason = JSON.stringify(rejectReason); // 存储前端传入的结构化驳回原因
       auditLog.operatorId = operatorId; // 操作人ID
       auditLog.auditAt = new Date(); // 审核时间
       await queryRunner.manager.save(AuditLogEntity, auditLog);
 
-      store.status = StoreStatusEnum.AUDIT_REJECTED;
-
-      await queryRunner.manager.save(StoreEntity, store);
+      // 3. 按目标类型回写目标状态
+      let targetInfo: Record<string, any> = {};
+      if (auditLog.targetType === AuditTargetType.BUSINESS) {
+        // 商家入驻驳回：商家置为审核拒绝
+        const business = await queryRunner.manager.findOne(BusinessEntity, {
+          where: { id: auditLog.targetId },
+        });
+        if (business) {
+          business.status = BusinessStatusEnum.REJECTED;
+          await queryRunner.manager.save(BusinessEntity, business);
+          targetInfo = {
+            businessId: business.id,
+            businessStatus: business.status,
+          };
+        }
+      } else if (auditLog.targetType === AuditTargetType.STORE_MODIFY) {
+        if (auditLog.afterData && auditLog.afterData.applyTerminate) {
+          // 门店注销申请驳回：门店保持原状态，仅记录审核结果
+          targetInfo = {
+            storeId: auditLog.targetId,
+            applyTerminate: false,
+          };
+        } else {
+          // 门店信息修改驳回：门店置为审核驳回
+          const store = await queryRunner.manager.findOne(StoreEntity, {
+            where: { id: auditLog.targetId },
+          });
+          if (!store) {
+            throw new NotFoundException(
+              `审核记录关联的门店ID: ${auditLog.targetId} 不存在`,
+            );
+          }
+          store.status = StoreStatusEnum.AUDIT_REJECTED;
+          await queryRunner.manager.save(StoreEntity, store);
+          targetInfo = { storeId: store.id, storeStatus: store.status };
+        }
+      } else if (auditLog.targetType === AuditTargetType.PRODUCT) {
+        // 商品审核驳回：商品置为审核拒绝
+        const product = await queryRunner.manager.findOne(ProductEntity, {
+          where: { id: auditLog.targetId },
+        });
+        if (product) {
+          product.status = ProductAuditStatusEnum.ERROR;
+          await queryRunner.manager.save(ProductEntity, product);
+          targetInfo = {
+            productId: product.id,
+            productStatus: product.status,
+          };
+        }
+      }
+      // targetType=3（门店头像修改）驳回仅更新审核记录，不改门店状态
 
       // 提交事务
       await queryRunner.commitTransaction();
@@ -387,8 +486,7 @@ export class AuditLogService {
         message: `审核记录ID: ${auditId} 驳回成功`,
         data: {
           auditId,
-          storeId: store.id,
-          storeStatus: store.status,
+          ...targetInfo,
           rejectReason,
         },
       };

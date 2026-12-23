@@ -16,6 +16,8 @@ import { StoreEntity } from '../../../../entities/store/store.entity';
 import { OrderEntity, OrderStatus } from '../../../../entities/business/order.entity';
 import { StoreDeliveryAreaEntity } from '../../../../entities/store/store_deliveryarea.entity';
 import { StoreSpecialHoursEntity } from '../../../../entities/store/store_special_hours.entity';
+import { BusinessCategoryEntity } from '../../../../entities/business/category.entity';
+import { BusinessCategoryRelationEntity } from '../../../../entities/business/business_category_relation.entity';
 import {
   ProductAuditStatusEnum,
   ProductSaleStatusEnum,
@@ -46,6 +48,10 @@ export class HomeService {
     private readonly specialHoursRepo: Repository<StoreSpecialHoursEntity>,
     @InjectRepository(OrderEntity)
     private readonly orderRepo: Repository<OrderEntity>,
+    @InjectRepository(BusinessCategoryEntity)
+    private readonly categoryRepo: Repository<BusinessCategoryEntity>,
+    @InjectRepository(BusinessCategoryRelationEntity)
+    private readonly categoryRelationRepo: Repository<BusinessCategoryRelationEntity>,
     private dataSource: DataSource,
   ) {}
 
@@ -77,6 +83,30 @@ export class HomeService {
         qb.andWhere('store.storeName LIKE :name', {
           name: `%${parameter.name}%`,
         });
+      }
+
+      // 按经营范围分类筛选（含该分类的所有下级分类）
+      if (parameter.categoryId) {
+        const categoryIds = await this.getCategorySubTreeIds(
+          Number(parameter.categoryId),
+        );
+        const relations = await this.categoryRelationRepo.find({
+          where: { categoryId: In(categoryIds) },
+          select: ['businessId'],
+        });
+        const businessIds = [
+          ...new Set(relations.map((r) => Number(r.businessId))),
+        ];
+        if (businessIds.length === 0) {
+          return {
+            content: [],
+            page: pageIndex,
+            size: pageSize,
+            totalElements: 0,
+            totalPage: 0,
+          };
+        }
+        qb.andWhere('store.business_id IN (:...businessIds)', { businessIds });
       }
 
       // 仅展示营业中/暂停营业的门店，与详情接口口径一致
@@ -278,6 +308,50 @@ export class HomeService {
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
+  }
+
+  /**
+   * 获取门店经营范围分类（二级分类，用于首页 tab 筛选）
+   * 返回顶级分类下的次级分类，按父级排序值、自身排序值排序
+   */
+  async getStoreCategories(): Promise<any[]> {
+    const categories = await this.categoryRepo.find({
+      order: { sort: 'ASC', id: 'ASC' },
+    });
+    const topIds = categories
+      .filter((c) => Number(c.parent_id) === 0)
+      .map((c) => Number(c.id));
+    // 二级分类：父级为顶级分类
+    return categories
+      .filter((c) => topIds.includes(Number(c.parent_id)))
+      .map((c) => ({
+        id: Number(c.id),
+        name: c.name,
+        parentId: Number(c.parent_id),
+        sort: c.sort,
+      }));
+  }
+
+  /**
+   * 获取分类及其所有下级分类 ID（筛选门店时需包含子分类）
+   */
+  private async getCategorySubTreeIds(categoryId: number): Promise<number[]> {
+    const categories = await this.categoryRepo.find({
+      select: ['id', 'parent_id'],
+    });
+    const ids = [categoryId];
+    const queue = [categoryId];
+    while (queue.length > 0) {
+      const pid = queue.shift();
+      for (const c of categories) {
+        const cid = Number(c.id);
+        if (Number(c.parent_id) === pid && !ids.includes(cid)) {
+          ids.push(cid);
+          queue.push(cid);
+        }
+      }
+    }
+    return ids;
   }
 
   private calculateDistance(

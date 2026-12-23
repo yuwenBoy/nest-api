@@ -62,8 +62,8 @@ export class AuthGuard implements CanActivate {
           if (methodAuth || classAuth) {
             const method = request.method;
             const url = request.url;
-       
-            return  true;// this.authService.apiAuth(userInfo,method,url);
+
+            return await this.authService.apiAuth(userInfo, method, url);
           } else {
             return true;
           }

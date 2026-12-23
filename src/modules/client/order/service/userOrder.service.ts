@@ -225,9 +225,70 @@ export class UserOrderService {
     }
   }
 
-  async getList(userId: number, status: any) {
+  async getList(
+    userId: number,
+    status: any,
+    page: any = 1,
+    pageSize: any = 10,
+    statusList?: any[],
+  ) {
     // 将 status 转换为数字
     const statusNum = Number(status);
+    const pageNum = Math.max(1, Number(page) || 1);
+    const pageSizeNum = Math.max(1, Number(pageSize) || 10);
+    // 多状态过滤（如已关闭=6,7,8），优先于单一 status
+    const statusFilter = (Array.isArray(statusList) ? statusList : [])
+      .map(Number)
+      .filter((n) => !isNaN(n));
+
+    // 统一的状态过滤条件
+    const applyStatusFilter = (qb: any) => {
+      if (statusFilter.length > 0) {
+        qb.andWhere('order.order_status IN (:...statusList)', {
+          statusList: statusFilter,
+        });
+      } else if (!isNaN(statusNum) && statusNum > -1) {
+        // 传入指定状态，查询该状态
+        qb.andWhere('order.order_status = :orderStatus', {
+          orderStatus: statusNum,
+        });
+      } else {
+        // 默认（全部）查询所有状态订单，含已取消、超时关闭、退款（6/7/8），保证「全部」口径完整
+        qb.andWhere('order.order_status IN (0,1,2,3,4,5,6,7,8)');
+      }
+      return qb;
+    };
+
+    // 1. 统计订单总数（按订单计数，而非明细行）
+    const total = await applyStatusFilter(
+      this.orderRepo
+        .createQueryBuilder('order')
+        .where('order.user_id = :userId', { userId }),
+    ).getCount();
+
+    // 2. 分页查询当前页订单ID
+    const pageIdRows = await applyStatusFilter(
+      this.orderRepo
+        .createQueryBuilder('order')
+        .where('order.user_id = :userId', { userId }),
+    )
+      .select('order.id', 'id')
+      .orderBy('order.created_at', 'DESC')
+      .skip((pageNum - 1) * pageSizeNum)
+      .take(pageSizeNum)
+      .getRawMany();
+    const pageOrderIds = pageIdRows.map((row) => row.id);
+
+    const pagination = {
+      page: pageNum,
+      pageSize: pageSizeNum,
+      total,
+      totalPages: Math.max(1, Math.ceil(total / pageSizeNum)),
+    };
+
+    if (pageOrderIds.length === 0) {
+      return { list: [], total, pagination };
+    }
     
     const queryBuilder = this.orderRepo
       .createQueryBuilder('order')
@@ -244,17 +305,9 @@ export class UserOrderService {
       .leftJoin('store', 'store', 'store.id = order.store_id')
       .leftJoin('product', 'product', 'product.id = item.product_id')
       .leftJoin('t_user', 'user', 'user.business_id = store.business_id')
-      .where('order.user_id = :userId', { userId });
-    
-    // 处理状态过滤
-    if (!isNaN(statusNum) && statusNum > -1) {
-      // 传入指定状态，查询该状态
-      queryBuilder.andWhere('order.order_status = :orderStatus', { orderStatus: statusNum });
-    } else {
-      // 默认查询正常订单（排除已取消、超时关闭、退款的状态）
-      queryBuilder.andWhere('order.order_status IN (0,1,2,3,4,5)');
-    }
-    
+      .where('order.user_id = :userId', { userId })
+      .andWhere('order.id IN (:...pageOrderIds)', { pageOrderIds });
+
     const orders = await queryBuilder
       .select([
         'order.id',
@@ -324,9 +377,11 @@ export class UserOrderService {
     }
 
     // 按创建时间降序排序，确保最新订单在最前面
-    return Object.values(map).sort((a: any, b: any) => {
+    const list = Object.values(map).sort((a: any, b: any) => {
       return new Date(b.createTime).getTime() - new Date(a.createTime).getTime();
     });
+
+    return { list, total, pagination };
   }
 
   /**

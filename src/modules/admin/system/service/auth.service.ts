@@ -117,7 +117,7 @@ export class AuthService {
   }
 
   /** 校验 token（管理员） */
-  verifyToken(token: string): string {
+  verifyToken(token: string): UserInfoDto {
     try {
       if (!token) return null;
       const user = this.jwtService.verify(

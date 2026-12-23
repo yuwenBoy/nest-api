@@ -438,6 +438,85 @@ export class BusinessService {
   }
 
   /**
+   * 审核通过商家入驻：创建收款账户、登录账号与角色，激活商家并把门店置为审核通过。
+   * 供 /business/apply 与 /auditLog/batchPass(targetType=1) 复用，需在事务内调用。
+   */
+  async approveBusinessForAudit(
+    transactionalEntityManager: EntityManager,
+    audit: AuditLogEntity,
+    operatorName: string,
+  ): Promise<void> {
+    const merchant = await transactionalEntityManager.findOneOrFail(
+      BusinessEntity,
+      { where: { id: audit.targetId } },
+    );
+    const password = this.config.get<string>('business.initialPassword');
+    const roleId = this.config.get<string>('business.roleId');
+    const deptId = this.config.get<string>('business.deptId');
+    const positionId = this.config.get<string>('business.positionId');
+    const transformAccount = 'M' + Date.now().toString().substr(7);
+    const transformPass = hashSync(password, 11);
+
+    // 新增商户收款账户信息表
+    const merchantAccount = transactionalEntityManager.create(
+      BusinessAccountEntity,
+      {
+        business_id: merchant.id,
+        status: 0, // 待完善
+      },
+    );
+    await transactionalEntityManager.save(merchantAccount);
+
+    // 新增登录用户
+    const user = transactionalEntityManager.create(UserEntity, {
+      business_id: merchant.id,
+      dept_id: deptId,
+      position_id: positionId,
+      username: transformAccount,
+      password: transformPass,
+      email: merchant.email,
+      phone: merchant.contactPhone,
+      cname: merchant.contactName,
+      address: merchant.address,
+      userType: UserTypeEnum.BUSINESSUSER, // 商家用户
+    });
+    await transactionalEntityManager.save(user);
+
+    // 设置默认角色（饿了么商家端）
+    const userRole = transactionalEntityManager.create(UserRoleEntity, {
+      userId: user.id,
+      roleId: roleId, // 商家
+      create_by: operatorName,
+      update_by: operatorName,
+    });
+    await transactionalEntityManager.save(userRole);
+
+    // 更新商家状态为活跃
+    merchant.status = BusinessStatusEnum.ACTIVE;
+    await transactionalEntityManager.save(merchant);
+
+    // 更新门店状态（审核通过时门店置为审核通过待上线）
+    const stores = await transactionalEntityManager.find(StoreEntity, {
+      where: { business_id: merchant.id },
+    });
+    for (const store of stores) {
+      store.status = StoreStatusEnum.AUDIT_APPROVED;
+      await transactionalEntityManager.save(store);
+    }
+
+    // 邮件通知尽力而为，失败不阻断审核
+    try {
+      await this.sendAuditNotification(
+        merchant.email,
+        'success',
+        transformAccount,
+      );
+    } catch (error) {
+      Logger.warn(`商家入驻审核通过邮件发送失败：${error.message}`);
+    }
+  }
+
+  /**
    * 平台审核入驻申请
    * @param dto 审核参数
    * @param username 操作人用户名
@@ -457,106 +536,47 @@ export class BusinessService {
             where: { id: parseInt(dto.id) },
           });
 
-          // 查询商家信息
-          const merchant = await this.merchantRepository.findOneOrFail({
-            where: { id: audit.targetId },
-          });
-          const password = this.config.get<string>('business.initialPassword');
-          const account = this.config.get<string>('business.account');
-          const roleId = this.config.get<string>('business.roleId');
-          const deptId = this.config.get<string>('business.deptId');
-          const positionId = this.config.get<string>('business.positionId');
-          const transformAccount = 'M' + Date.now().toString().substr(7); // account + '_' + merchant.id
+          const approved = parseInt(dto.status) === 1;
 
-          if (parseInt(dto.status) === 1) {
-            // 审核通过
-
-            const transformPass = hashSync(password, 11);
-
-            // 新增商户账户信息表
-            const merchantAccount = transactionalEntityManager.create(
-              BusinessAccountEntity,
-              {
-                business_id: merchant.id,
-                status: 0, // 待完善
-              },
-            );
-            await transactionalEntityManager.save(merchantAccount);
-
-            // 新增用户表
-            const user = transactionalEntityManager.create(UserEntity, {
-              business_id: merchant.id,
-              dept_id: deptId,
-              position_id: positionId,
-              username: transformAccount,
-              password: transformPass,
-              email: merchant.email,
-              phone: merchant.contactPhone,
-              cname: merchant.contactName,
-              address: merchant.address,
-              userType: UserTypeEnum.BUSINESSUSER, // 商家用户
-            });
-            await transactionalEntityManager.save(user);
-
-            // 设置默认角色（饿了么商家端）
-            const userRole = transactionalEntityManager.create(UserRoleEntity, {
-              userId: user.id,
-              roleId: roleId, // 商家
-              create_by: username,
-              update_by: username,
-            });
-            await transactionalEntityManager.save(userRole);
-
-            // 更新商家状态为活跃
-            merchant.status = BusinessStatusEnum.ACTIVE;
-            await transactionalEntityManager.save(merchant);
-
-            // 发送邮件通知通知审核通过
-            await this.sendAuditNotification(
-              merchant.email,
-              'success',
-              transformAccount,
+          if (approved) {
+            // 审核通过：创建账号并激活商家
+            await this.approveBusinessForAudit(
+              transactionalEntityManager,
+              audit,
+              username,
             );
           } else {
+            // 查询商家信息
+            const merchant = await this.merchantRepository.findOneOrFail({
+              where: { id: audit.targetId },
+            });
             // 发送邮件通知通知审核失败
-            await this.sendAuditNotification(
-              merchant.email,
-              'error',
-              transformAccount,
-              dto.reason,
-            );
+            try {
+              await this.sendAuditNotification(
+                merchant.email,
+                'error',
+                '',
+                dto.reason,
+              );
+            } catch (error) {
+              Logger.warn(`商家入驻审核驳回邮件发送失败：${error.message}`);
+            }
+            // 审核拒绝时更新商家状态为 REJECTED
+            merchant.status = BusinessStatusEnum.REJECTED;
+            await transactionalEntityManager.save(merchant);
           }
 
           // 更新审核记录（使用统一的审核日志表）
           const auditLog = transactionalEntityManager.create(AuditLogEntity, {
             id: audit.id, // 使用已存在的审核记录 ID
-            status: parseInt(dto.status) == 1
+            status: approved
               ? AuditStatusEnum.APPROVED
               : AuditStatusEnum.REJECTED,
             reason: dto.reason,
             operatorId: operatorId || null, // 记录操作人ID
             auditAt: new Date(),
           });
-          const savedAuditLog = await transactionalEntityManager.save(auditLog);
-
-          // 审核拒绝时更新商家状态为 REJECTED
-          if (parseInt(dto.status) !== 1) {
-            merchant.status = BusinessStatusEnum.REJECTED;
-            await transactionalEntityManager.save(merchant);
-          }
-
-          // 更新门店状态（审核通过时自动上线门店）
-          if (parseInt(dto.status) === 1) {
-            const stores = await transactionalEntityManager.find(StoreEntity, {
-              where: { business_id: merchant.id },
-            });
-            for (const store of stores) {
-              store.status = StoreStatusEnum.AUDIT_APPROVED;
-              await transactionalEntityManager.save(store);
-            }
-          }
-
-          return savedAuditLog;
+          return await transactionalEntityManager.save(auditLog);
         } catch (error) {
           console.error('审核失败', error);
           throw new Error('审核失败');
