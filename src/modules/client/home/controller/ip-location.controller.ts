@@ -1,5 +1,6 @@
-import { Controller, Post, Body, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Post, Body, HttpCode, HttpStatus, Req } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
+import { Request } from 'express';
 import axios from 'axios';
 
 @ApiTags('IP定位模块')
@@ -9,8 +10,8 @@ export class IpLocationController {
 
   @Post('ipLocation')
   @HttpCode(HttpStatus.OK)
-  async getIpLocation(@Body() body?: { ip?: string; lat?: number; lng?: number }) {
-    const { ip, lat: inputLat, lng: inputLng } = body || {};
+  async getIpLocation(@Body() body?: { ip?: string; lat?: number; lng?: number }, @Req() req?: Request) {
+    const { ip: bodyIp, lat: inputLat, lng: inputLng } = body || {};
     try {
       // 用于存储省市区信息
       let province = '';
@@ -18,21 +19,41 @@ export class IpLocationController {
       let district = '';
       let adcode = '';
       let rectangle = '';
-      
+
       // 1. 优先使用传入的GPS坐标，否则使用IP定位
       let centerLat = inputLat;
       let centerLng = inputLng;
-      
+
       if (!centerLat || !centerLng) {
+        // 解析客户端真实IP：body.ip > X-Forwarded-For > X-Real-IP > 连接地址
+        // （内网IP高德无法解析，传了反而定位失败，跳过让高德按出口IP解析）
+        const forwarded = (req?.headers?.['x-forwarded-for'] as string) || '';
+        const rawClientIp =
+          bodyIp ||
+          forwarded.split(',')[0].trim() ||
+          (req?.headers?.['x-real-ip'] as string) ||
+          req?.ip ||
+          req?.socket?.remoteAddress ||
+          '';
+        const clientIp = rawClientIp.replace(/^::ffff:/, '');
+        const isPrivateIp =
+          !clientIp ||
+          /^127\./.test(clientIp) ||
+          /^10\./.test(clientIp) ||
+          /^192\.168\./.test(clientIp) ||
+          /^172\.(1[6-9]|2\d|3[01])\./.test(clientIp) ||
+          clientIp === '::1';
+        const ipForAmap = isPrivateIp ? undefined : clientIp;
+
         // 通过IP定位获取大致位置
         const ipUrl = 'https://restapi.amap.com/v3/ip';
         const ipParams: any = {
           key: this.GAODE_KEY,
           output: 'json',
         };
-        
-        if (ip) {
-          ipParams.ip = ip;
+
+        if (ipForAmap) {
+          ipParams.ip = ipForAmap;
         }
         
         const ipResponse = await axios.get(ipUrl, { params: ipParams });
@@ -135,8 +156,9 @@ export class IpLocationController {
                 }
               }
               
-              // 获取社区/邻里信息
-              neighborhood = addressComponent.neighborhood || addressComponent.community || '';
+              // 获取社区/邻里信息（高德返回可能是 {name:[], type:[]} 对象，取第一个名称）
+              const nb: any = addressComponent.neighborhood || addressComponent.community || '';
+              neighborhood = typeof nb === 'string' ? nb : ((nb && nb.name && nb.name[0]) || '');
             }
         }
       } catch (regeoError) {
@@ -145,15 +167,28 @@ export class IpLocationController {
       }
       
       // 4. 组合最终地址
+      // GPS 精确定位时优先显示附近建筑/小区；IP 定位精度仅到城市级，
+      // 附近 POI（如「万年胡同」）并非用户真实位置，改用「区+街道」这类区域级地址
+      const isPreciseLocation = !!(inputLat && inputLng);
       let finalAddress = '';
-      if (building) {
-        finalAddress = building;
-      } else if (neighborhood) {
-        finalAddress = neighborhood;
-      } else if (street) {
-        finalAddress = street;
-      } else if (district) {
-        finalAddress = district;
+      if (isPreciseLocation) {
+        if (building) {
+          finalAddress = building;
+        } else if (neighborhood) {
+          finalAddress = neighborhood;
+        } else if (street) {
+          finalAddress = street;
+        } else if (district) {
+          finalAddress = district;
+        }
+      } else {
+        if (district && street) {
+          finalAddress = `${district}${street}`;
+        } else if (street) {
+          finalAddress = street;
+        } else if (district) {
+          finalAddress = district;
+        }
       }
       
       // 如果有详细地址，补充省市区
@@ -175,6 +210,8 @@ export class IpLocationController {
         building: building,
         address: finalAddress || `${city}${district || ''}`,
         formatted_address: detailAddress,
+        // 定位精度：precise=GPS精确坐标，ip=仅IP级大致位置（到不了楼栋）
+        precise: isPreciseLocation,
       };
     } catch (error) {
       console.error('IP定位请求失败:', error);
