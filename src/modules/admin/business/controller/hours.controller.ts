@@ -33,8 +33,8 @@ export class HoursController {
    */
    @ApiOperation({ summary: '设置营业时间' })
    @Post('/updateShopServingTime')
-   updateShopServingTime(@Body() requestData: any): Promise<any> {
-     return this.hoursService.updateShopServingTime(requestData);
+   updateShopServingTime(@Body() requestData: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.hoursService.updateShopServingTime(requestData, userInfo);
    }
 
    /**
@@ -43,8 +43,8 @@ export class HoursController {
     */
    @ApiOperation({ summary: '获取门店营业时间' })
    @Post('/queryShopServingTime')
-   queryShopServingTime(@Body() requestData:any): Promise<any> {
-     return this.hoursService.queryShopServingTime(requestData);
+   queryShopServingTime(@Body() requestData:any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.hoursService.queryShopServingTime(requestData, userInfo);
    }
 
    /**
@@ -52,7 +52,7 @@ export class HoursController {
     */
    @ApiOperation({ summary: '获取门店营业状态详情' })
    @Post('/queryShopStatusViewDetail')
-   queryShopStatusViewDetail(@Body() requestData:any): Promise<any> {
-     return this.hoursService.queryShopStatusViewDetail(requestData);
+   queryShopStatusViewDetail(@Body() requestData:any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.hoursService.queryShopStatusViewDetail(requestData, userInfo);
    }
 }

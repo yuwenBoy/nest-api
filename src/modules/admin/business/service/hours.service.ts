@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -18,6 +19,7 @@ import { PageListVo } from '../../../common/page/pageList';
 import { StoreHoursEntity } from '../../../../entities/store/store_hours.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { StoreStatusEnum } from '../../../../enum/business_enum';
+import { UserInfoDto } from '../../system/dto/user/userInfo.dto';
 
 @Injectable()
 export class HoursService {
@@ -80,17 +82,37 @@ export class HoursService {
   }
 
   /**
+   * 校验门店归属：非平台用户只能访问本公司门店
+   */
+  private async validateStoreOwner(
+    storeId: any,
+    userInfo?: UserInfoDto,
+  ): Promise<StoreEntity> {
+    const id = Number(storeId);
+    if (!id) {
+      throw new HttpException('门店ID不能为空', HttpStatus.BAD_REQUEST);
+    }
+    const store = await this.storeRepository.findOne({ where: { id } });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    if (
+      userInfo &&
+      Number(userInfo.userType) !== 1 &&
+      Number(store.business_id) !== Number(userInfo.business_id)
+    ) {
+      throw new ForbiddenException('无权操作该门店');
+    }
+    return store;
+  }
+
+  /**
    * 修改营业时间
    * @param requestData
    */
-  async updateShopServingTime(data: any): Promise<any> {
+  async updateShopServingTime(data: any, userInfo?: UserInfoDto): Promise<any> {
     try {
-      const store = await this.storeRepository.findOne({
-        where: { id: data.storeId },
-      });
-      if (!store) {
-        throw new Error('Store not found');
-      }
+      const store = await this.validateStoreOwner(data.storeId, userInfo);
       // 删除当前门店的所有营业时间
       await this.businessHoursRepository.delete({ storeId: store.id });
 
@@ -112,12 +134,14 @@ export class HoursService {
       await this.businessHoursRepository.save(flattenedTimeSlots);
     } catch (error) {
       Logger.error('营业时间修改失败，原因：' + error);
+      if (error instanceof HttpException) throw error;
     }
   }
 
   // 查询门店营业时间
-  async queryShopServingTime(data: any): Promise<any> {
+  async queryShopServingTime(data: any, userInfo?: UserInfoDto): Promise<any> {
     try {
+      await this.validateStoreOwner(data.storeId, userInfo);
       const storeHours = await this.businessHoursRepository.find({
         where: { storeId: data.storeId },
       });
@@ -169,9 +193,8 @@ export class HoursService {
   }
 
   // 查询门店状态视图
-  async queryShopStatusViewDetail(data: any): Promise<any> {
-    const store = await this.storeRepository.findOneBy({ id: data.storeId });
-    if (!store) throw new Error('门店不存在');
+  async queryShopStatusViewDetail(data: any, userInfo?: UserInfoDto): Promise<any> {
+    const store = await this.validateStoreOwner(data.storeId, userInfo);
 
     // 查营业时间
     const businessHours = await this.businessHoursRepository.find({

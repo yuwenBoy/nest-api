@@ -17,6 +17,7 @@ import { UserInfoDto } from '../../system/dto/user/userInfo.dto';
 import { UpdateStoreDTO } from '../dto/UpdateStoreDto';
 import {
   BusinessStatusEnum,
+  StoreOnlineEnum,
   StoreOperationTypeEnum,
   StoreStatusEnum,
 } from '../../../../enum/business_enum';
@@ -100,7 +101,7 @@ export class StoreService {
             }
           }),
         )
-        .orderBy('store.is_default', 'DESC')
+        .orderBy('store.isDefault', 'DESC')
         .addOrderBy('store.createdAt', 'DESC')
         .skip((pageIndex - 1) * pageSize)
         .take(pageSize);
@@ -116,7 +117,7 @@ export class StoreService {
       };
     } catch (error) {
       if (error instanceof HttpException) throw error;
-      Logger.error(`查询分页列表失败，原因：${JSON.stringify(error)}`);
+      Logger.error(`查询分页列表失败，原因：${error?.message || error}`);
       throw new HttpException(
         '查询分页列表失败',
         HttpStatus.INTERNAL_SERVER_ERROR,
@@ -194,14 +195,13 @@ export class StoreService {
       throw new BadRequestException('门店电话不能超过50个字符');
     }
 
-    const rawAddress =
-      source.detail_address !== undefined
-        ? source.detail_address
-        : source.detailAddress !== undefined
-        ? source.detailAddress
-        : source.address !== undefined
-        ? source.address
-        : fallback?.detail_address || '';
+    // 前端表单字段名为 address，优先取表单值，避免编辑残留的 detail_address 覆盖新填地址
+    const rawAddress = [
+      source.address,
+      source.detail_address,
+      source.detailAddress,
+      fallback?.detail_address,
+    ].find((val) => val !== undefined && val !== null && String(val).trim() !== '');
     const detail_address = String(rawAddress || '').trim();
     if (!detail_address) {
       throw new BadRequestException('请输入门店详细地址');
@@ -496,16 +496,76 @@ export class StoreService {
       }
       patch.contactInfo = contactInfo;
     }
-    const detailAddress = storeData.detail_address ?? storeData.detailAddress;
-    if (detailAddress !== undefined) {
-      const address = String(detailAddress || '').trim();
+    // 前端表单字段名为 address，优先取表单值，同时兼容 detail_address/detailAddress
+    const rawAddress = [
+      storeData.address,
+      storeData.detail_address,
+      storeData.detailAddress,
+    ].find((val) => val !== undefined && val !== null && String(val).trim() !== '');
+    if (rawAddress !== undefined) {
+      const address = String(rawAddress || '').trim();
       if (!address || address.length > 255) {
         throw new BadRequestException('门店详细地址不能为空且不能超过255个字符');
       }
       patch.detail_address = address;
     }
+    const rawDistrict = storeData.district_code ?? storeData.districtCode;
+    if (rawDistrict !== undefined) {
+      patch.district_code = String(rawDistrict || '').trim().slice(0, 6);
+    }
+    const parseCoordinate = (val: any, label: string): string | undefined => {
+      if (val === undefined || val === null) return undefined;
+      const text = String(val).trim();
+      if (!text) return '';
+      if (!Number.isFinite(Number(text))) {
+        throw new BadRequestException(`${label}格式不正确`);
+      }
+      return text;
+    };
+    const latitude = parseCoordinate(storeData.latitude, '门店纬度');
+    if (latitude !== undefined) patch.latitude = latitude;
+    const longitude = parseCoordinate(storeData.longitude, '门店经度');
+    if (longitude !== undefined) patch.longitude = longitude;
+
+    // 营业/暂停营业按钮通过编辑接口提交状态，仅允许这两种状态之间切换
+    if (
+      storeData.status !== undefined &&
+      Number(storeData.status) !== Number(store.status)
+    ) {
+      const allowed = [StoreStatusEnum.ONLINE, StoreStatusEnum.PAUSE];
+      const nextStatus = Number(storeData.status);
+      if (!allowed.includes(Number(store.status)) || !allowed.includes(nextStatus)) {
+        throw new BadRequestException('当前门店状态不允许通过该接口修改营业状态');
+      }
+      patch.status = nextStatus;
+      // 与 StoreEntity.syncOnlineStatus() 保持一致：营业中/暂停营业均视为在线
+      patch.online = StoreOnlineEnum.INLINE;
+    }
     await this.storeRepository.update(store.id, patch);
-    return this.storeRepository.findOne({ where: { id: store.id } });
+    const updatedStore = await this.storeRepository.findOne({
+      where: { id: store.id },
+    });
+    // 待审核的新增分店申请需同步审核快照，避免审核通过时用旧申请数据覆盖商家刚编辑的内容
+    if (updatedStore) {
+      const pendingBranchAudit = await this.auditRepo.findOne({
+        where: {
+          targetType: AuditTargetType.STORE_CREATE,
+          targetId: store.id,
+          status: AuditStatusEnum.PENDING,
+        },
+      });
+      if (pendingBranchAudit) {
+        const business = await this.businessRepository.findOne({
+          where: { id: updatedStore.business_id },
+        });
+        pendingBranchAudit.afterData = this.buildBranchAfterData(
+          updatedStore,
+          business || ({ id: updatedStore.business_id } as BusinessEntity),
+        );
+        await this.auditRepo.save(pendingBranchAudit);
+      }
+    }
+    return updatedStore;
   }
 
   /**

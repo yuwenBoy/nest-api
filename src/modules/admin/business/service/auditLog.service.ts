@@ -465,8 +465,13 @@ export class AuditLogService {
         }
         const patch = log.afterData?.store || {};
         if (patch.storeName !== undefined) store.storeName = patch.storeName;
-        if (patch.detail_address !== undefined || patch.detailAddress !== undefined) {
-          store.detail_address = patch.detail_address ?? patch.detailAddress;
+        if (
+          patch.detail_address !== undefined ||
+          patch.detailAddress !== undefined ||
+          patch.address !== undefined
+        ) {
+          store.detail_address =
+            patch.detail_address ?? patch.detailAddress ?? patch.address;
         }
         if (patch.district_code !== undefined) {
           store.district_code = String(patch.district_code || '').slice(0, 6);

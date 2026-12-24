@@ -50,10 +50,10 @@ export class StoreEntity extends BusinessBaseEntity {
     @Column({type:'varchar', name: 'contact_info',comment:'门店联系方式'})
     contactInfo: string;     
 
-    @Column({type:'varchar', name: 'latitude',comment:'经度'})
+    @Column({type:'varchar', name: 'latitude',comment:'纬度'})
     latitude: string;    
     
-    @Column({type:'varchar', name: 'longitude',comment:'纬度'})
+    @Column({type:'varchar', name: 'longitude',comment:'经度'})
     longitude: string;  
     
     @Column({type:'varchar', name: 'remark',comment:'门店简介'})
