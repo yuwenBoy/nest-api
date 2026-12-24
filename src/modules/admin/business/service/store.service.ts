@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -7,14 +8,15 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, Not, Repository } from 'typeorm';
+import { Brackets, EntityManager, In, Not, Repository } from 'typeorm';
 import { PageListVo } from '../../../common/page/pageList';
-import { PauseReason, StoreEntity } from '../../../../entities/store/store.entity';
+import { OfflineType, PauseReason, StoreEntity } from '../../../../entities/store/store.entity';
 import { EmployeeEntity } from '../../../../entities/store/employee.entity';
 import { BusinessEntity } from '../../../../entities/business/business.entity';
 import { UserInfoDto } from '../../system/dto/user/userInfo.dto';
 import { UpdateStoreDTO } from '../dto/UpdateStoreDto';
 import {
+  BusinessStatusEnum,
   StoreOperationTypeEnum,
   StoreStatusEnum,
 } from '../../../../enum/business_enum';
@@ -43,14 +45,19 @@ export class StoreService {
    */
   async pageQuery(parameter: any, userInfo: UserInfoDto): Promise<PageListVo> {
     try {
-      const [pageIndex, pageSize] = [parameter.page, parameter.size];
+      const pageIndex = Math.max(1, Number(parameter.page) || 1);
+      const pageSize = Math.min(200, Math.max(1, Number(parameter.size) || 10));
       Logger.log('userInfo.id' + userInfo.id);
-      // 查询员工记录
-      const employee = await this.employeeRepository.findOne({
-        where: { user_id: userInfo.id },
-      });
+      const isPlatform = this.isPlatformUser(userInfo);
+      // 查询员工记录（员工账号只能看自己所属门店）
+      const employee = isPlatform
+        ? null
+        : await this.employeeRepository.findOne({
+            where: { user_id: userInfo.id },
+          });
       const storeId = employee ? employee.store_id : null;
-      let qb = await this.storeRepository
+      const merchantBusinessId = Number(userInfo.business_id);
+      let qb = this.storeRepository
         .createQueryBuilder('store')
         .innerJoinAndMapOne(
           'store.business',
@@ -60,6 +67,15 @@ export class StoreService {
         )
         .where(
           new Brackets((qb) => {
+            if (!isPlatform) {
+              qb.andWhere('store.business_id = :currentBusinessId', {
+                currentBusinessId: merchantBusinessId || 0,
+              });
+            } else if (parameter.businessId) {
+              qb.andWhere('store.business_id = :filterBusinessId', {
+                filterBusinessId: Number(parameter.businessId),
+              });
+            }
             if (storeId) {
               qb.andWhere('store.id = :storeId', { storeId });
             }
@@ -73,10 +89,20 @@ export class StoreService {
                 contactInfo: `%${parameter.contactInfo}%`,
               });
             }
+            if (
+              parameter.status !== undefined &&
+              parameter.status !== null &&
+              parameter.status !== ''
+            ) {
+              qb.andWhere('store.status = :status', {
+                status: Number(parameter.status),
+              });
+            }
           }),
         )
-        // .orderBy(`business.created_at`, 'DESC')
-        .skip((pageIndex - 1) * Number(pageSize))
+        .orderBy('store.is_default', 'DESC')
+        .addOrderBy('store.createdAt', 'DESC')
+        .skip((pageIndex - 1) * pageSize)
         .take(pageSize);
 
       const [data, count] = await qb.getManyAndCount();
@@ -89,6 +115,7 @@ export class StoreService {
         totalPage: Math.ceil(count / pageSize),
       };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       Logger.error(`查询分页列表失败，原因：${JSON.stringify(error)}`);
       throw new HttpException(
         '查询分页列表失败',
@@ -96,33 +123,372 @@ export class StoreService {
       );
     }
   }
-  // 新增门店
-  async createStore(storeData: any, businessId: number): Promise<any> {
+
+  private isPlatformUser(userInfo?: UserInfoDto): boolean {
+    return Number(userInfo?.userType) === 1;
+  }
+
+  /**
+   * 查询门店并校验归属：非平台用户只能操作本公司门店
+   */
+  private async findOwnedStore(
+    storeId: any,
+    userInfo?: UserInfoDto,
+    manager?: EntityManager,
+  ): Promise<StoreEntity> {
+    const repo = (manager || this.storeRepository.manager).getRepository(
+      StoreEntity,
+    );
+    const store = await repo.findOne({
+      where: { id: Number(storeId) },
+    });
+    if (!store) {
+      throw new NotFoundException('门店不存在');
+    }
+    if (
+      userInfo &&
+      !this.isPlatformUser(userInfo) &&
+      Number(store.business_id) !== Number(userInfo.business_id)
+    ) {
+      throw new ForbiddenException('无权操作该门店');
+    }
+    return store;
+  }
+
+  private normalizeImageList(value: any, label: string): string {
+    const list: any[] = Array.isArray(value)
+      ? value
+      : String(value ?? '').split(',');
+    const text = list
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .join(',');
+    if (text.length > 250) {
+      throw new BadRequestException(`${label}图片数量或地址过长，请减少上传数量`);
+    }
+    return text;
+  }
+
+  private buildBranchFields(source: any, fallback?: StoreEntity): Record<string, any> {
+    const storeName = String(
+      source.storeName !== undefined ? source.storeName : fallback?.storeName || '',
+    ).trim();
+    if (!storeName) {
+      throw new BadRequestException('请输入门店名称');
+    }
+    if (storeName.length > 50) {
+      throw new BadRequestException('门店名称不能超过50个字符');
+    }
+
+    const rawContact =
+      source.contactInfo !== undefined
+        ? source.contactInfo
+        : source.contactPhone !== undefined
+        ? source.contactPhone
+        : fallback?.contactInfo || '';
+    const contactInfo = String(rawContact || '').trim();
+    if (!contactInfo) {
+      throw new BadRequestException('请输入门店联系电话');
+    }
+    if (contactInfo.length > 50) {
+      throw new BadRequestException('门店电话不能超过50个字符');
+    }
+
+    const rawAddress =
+      source.detail_address !== undefined
+        ? source.detail_address
+        : source.detailAddress !== undefined
+        ? source.detailAddress
+        : source.address !== undefined
+        ? source.address
+        : fallback?.detail_address || '';
+    const detail_address = String(rawAddress || '').trim();
+    if (!detail_address) {
+      throw new BadRequestException('请输入门店详细地址');
+    }
+    if (detail_address.length > 255) {
+      throw new BadRequestException('门店详细地址不能超过255个字符');
+    }
+
+    const rawDistrict =
+      source.district_code !== undefined
+        ? source.district_code
+        : source.districtCode !== undefined
+        ? source.districtCode
+        : fallback?.district_code || '';
+
+    const pickNumber = (val: any) => {
+      if (val === undefined || val === null || val === '') return undefined;
+      const num = Number(val);
+      return Number.isFinite(num) ? num : undefined;
+    };
+
+    const fields: Record<string, any> = {
+      storeName,
+      contactInfo,
+      detail_address,
+      district_code: String(rawDistrict || '').slice(0, 6),
+    };
+    const latitude = pickNumber(source.latitude !== undefined ? source.latitude : fallback?.latitude);
+    const longitude = pickNumber(source.longitude !== undefined ? source.longitude : fallback?.longitude);
+    if (latitude !== undefined) fields.latitude = latitude;
+    if (longitude !== undefined) fields.longitude = longitude;
+
+    fields.avatarImg = this.normalizeImageList(
+      source.avatarImg !== undefined
+        ? source.avatarImg
+        : source.avatarUrl !== undefined
+        ? source.avatarUrl
+        : fallback?.avatarImg || '',
+      '门店头像',
+    );
+    fields.doorPhoto = this.normalizeImageList(
+      source.doorPhoto !== undefined ? source.doorPhoto : fallback?.doorPhoto || '',
+      '门脸图',
+    );
+    fields.envPhoto = this.normalizeImageList(
+      source.envPhoto !== undefined ? source.envPhoto : fallback?.envPhoto || '',
+      '环境图',
+    );
+    const remark = String(
+      source.remark !== undefined ? source.remark : fallback?.remark || '',
+    ).trim();
+    const notice = String(
+      source.notice !== undefined ? source.notice : fallback?.notice || '',
+    ).trim();
+    if (remark.length > 200) throw new BadRequestException('门店简介不能超过200字');
+    if (notice.length > 200) throw new BadRequestException('门店公告不能超过200字');
+    fields.remark = remark;
+    fields.notice = notice;
+    return fields;
+  }
+
+  private buildBranchAfterData(store: StoreEntity, business: BusinessEntity) {
+    return {
+      businessId: business.id,
+      businessTitle: business.title,
+      store: {
+        storeName: store.storeName,
+        detail_address: store.detail_address,
+        detailAddress: store.detail_address,
+        address: store.detail_address,
+        district_code: store.district_code,
+        districtCode: store.district_code,
+        contactInfo: store.contactInfo,
+        contactPhone: store.contactInfo,
+        latitude: store.latitude,
+        longitude: store.longitude,
+        avatarImg: store.avatarImg,
+        avatarUrl: store.avatarImg,
+        doorPhoto: store.doorPhoto,
+        envPhoto: store.envPhoto,
+        remark: store.remark,
+        notice: store.notice,
+      },
+    };
+  }
+
+  /**
+   * 新增门店：
+   * - 商家账号：挂在当前公司下，仅审门店信息（STORE_CREATE），门店状态置为审核中
+   * - 平台账号：指定 businessId 直接创建线下门店（不送审）
+   */
+  async createStore(
+    storeData: any,
+    userInfo: UserInfoDto,
+  ): Promise<any> {
+    const isPlatform = this.isPlatformUser(userInfo);
+    const businessId = isPlatform
+      ? Number(storeData.businessId || storeData.business_id)
+      : Number(userInfo.business_id);
+    if (!businessId) {
+      throw new BadRequestException('请选择所属商家');
+    }
+
     const business = await this.businessRepository.findOne({
       where: { id: businessId },
     });
     if (!business) {
-      throw new NotFoundException(`Business with ID ${businessId} not found`);
+      throw new NotFoundException('所属商家不存在');
+    }
+    if (!isPlatform && Number(business.status) !== Number(BusinessStatusEnum.ACTIVE)) {
+      throw new BadRequestException('当前公司主体状态非正常，暂不能申请新增门店');
     }
 
-    const newStore = this.storeRepository.create({
-      ...storeData,
-      business,
-    });
+    const fields = this.buildBranchFields(storeData);
 
-    return this.storeRepository.save(newStore);
+    if (isPlatform) {
+      const isDefault = Number(storeData.isDefault) === 1 ? 1 : 0;
+      const store = this.storeRepository.create({
+        ...fields,
+        business_id: business.id,
+        isDefault,
+        status: StoreStatusEnum.OFFLINE,
+      } as StoreEntity);
+      store.syncOnlineStatus();
+      return this.storeRepository.save(store);
+    }
+
+    // 防止同一公司同地址重复提交待审核门店
+    const pendingDuplicates = await this.storeRepository.find({
+      where: {
+        business_id: business.id,
+        status: StoreStatusEnum.PENDING_AUDIT,
+      },
+    });
+    if (pendingDuplicates.some((item) => item.detail_address === fields.detail_address)) {
+      throw new BadRequestException('相同地址的门店正在审核中，请勿重复提交');
+    }
+
+    return this.storeRepository.manager.transaction(async (manager) => {
+      const storeCount = await manager.getRepository(StoreEntity).count({
+        where: { business_id: business.id },
+      });
+      const store = manager.getRepository(StoreEntity).create({
+        ...fields,
+        business_id: business.id,
+        isDefault: storeCount === 0 ? 1 : 0,
+        status: StoreStatusEnum.PENDING_AUDIT,
+        offlineType: OfflineType.ACTIVE,
+      } as StoreEntity);
+      store.syncOnlineStatus();
+      const savedStore = await manager.getRepository(StoreEntity).save(store);
+
+      const auditLog = manager.getRepository(AuditLogEntity).create({
+        targetType: AuditTargetType.STORE_CREATE,
+        targetId: savedStore.id,
+        status: AuditStatusEnum.PENDING,
+        beforeData: null,
+        afterData: this.buildBranchAfterData(savedStore, business),
+        applicantId: Number(userInfo.id),
+      });
+      const savedAudit = await manager.getRepository(AuditLogEntity).save(auditLog);
+      return {
+        code: 0,
+        message: '新增门店申请已提交，请等待平台审核',
+        storeId: savedStore.id,
+        auditId: savedAudit.id,
+        store: savedStore,
+      };
+    });
   }
 
-  // 编辑门店
-  async updateStore(storeData: any): Promise<any> {
-    const store = await this.storeRepository.findOne({
-      where: { id: storeData.id },
+  /**
+   * 驳回后的新增门店修改并重新提交审核
+   */
+  async reapplyBranch(dto: any, userInfo: UserInfoDto): Promise<any> {
+    if (this.isPlatformUser(userInfo)) {
+      throw new BadRequestException('请使用商家账号重新提交门店申请');
+    }
+    const storeId = Number(dto.storeId || dto.id);
+    const businessId = Number(userInfo.business_id);
+    const business = await this.businessRepository.findOne({
+      where: { id: businessId },
     });
-    if (!store) {
-      throw new NotFoundException(`Store with ID ${storeData.id} not found`);
+    if (!business || Number(business.status) !== Number(BusinessStatusEnum.ACTIVE)) {
+      throw new BadRequestException('当前公司主体状态非正常，暂不能提交门店申请');
     }
 
+    return this.storeRepository.manager.transaction(async (manager) => {
+      const store = await this.findOwnedStore(storeId, userInfo, manager);
+      if (Number(store.status) !== Number(StoreStatusEnum.AUDIT_REJECTED)) {
+        throw new BadRequestException('仅审核驳回状态的门店可修改后重新提交审核');
+      }
+      const branchAuditCount = await manager.getRepository(AuditLogEntity).count({
+        where: { targetType: AuditTargetType.STORE_CREATE, targetId: store.id },
+      });
+      if (!branchAuditCount) {
+        throw new BadRequestException('该门店不是新增门店申请，请通过门店信息修改功能提交');
+      }
+      const pendingAuditCount = await manager.getRepository(AuditLogEntity).count({
+        where: {
+          targetId: store.id,
+          status: AuditStatusEnum.PENDING,
+          targetType: In([AuditTargetType.STORE_CREATE, AuditTargetType.STORE_MODIFY]),
+        },
+      });
+      if (pendingAuditCount > 0) {
+        throw new BadRequestException('该门店已有待审核申请，请等待审核结果');
+      }
+
+      const fields = this.buildBranchFields(dto, store);
+      Object.assign(store, fields, {
+        status: StoreStatusEnum.PENDING_AUDIT,
+        offlineType: OfflineType.ACTIVE,
+        updatedAt: new Date(),
+      });
+      store.syncOnlineStatus();
+      await manager.getRepository(StoreEntity).save(store);
+
+      const auditLog = manager.getRepository(AuditLogEntity).create({
+        targetType: AuditTargetType.STORE_CREATE,
+        targetId: store.id,
+        status: AuditStatusEnum.PENDING,
+        beforeData: null,
+        afterData: this.buildBranchAfterData(store, business),
+        applicantId: Number(userInfo.id),
+      });
+      const savedAudit = await manager.getRepository(AuditLogEntity).save(auditLog);
+      return {
+        code: 0,
+        message: '已修改并重新提交门店审核',
+        storeId: store.id,
+        auditId: savedAudit.id,
+      };
+    });
+  }
+
+  /**
+   * 删除门店：仅允许删除本公司的非默认门店，且审核中/营业中不可删除
+   */
+  async deleteStores(ids: any, userInfo: UserInfoDto): Promise<boolean> {
+    const rawIds = Array.isArray(ids) ? ids : ids && ids.ids ? ids.ids : [ids];
+    const idList = [...new Set(rawIds.map((id) => Number(id)).filter((id) => id > 0))];
+    if (!idList.length) {
+      throw new BadRequestException('请选择要删除的门店');
+    }
+    const stores = await this.storeRepository.find({
+      where: { id: In(idList) },
+    });
+    for (const store of stores) {
+      if (
+        !this.isPlatformUser(userInfo) &&
+        Number(store.business_id) !== Number(userInfo.business_id)
+      ) {
+        throw new ForbiddenException('无权删除该门店');
+      }
+      if (Number(store.isDefault) === 1) {
+        throw new BadRequestException(`「${store.storeName}」为默认门店，不可删除`);
+      }
+      if (
+        [
+          StoreStatusEnum.PENDING_AUDIT,
+          StoreStatusEnum.ONLINE,
+          StoreStatusEnum.FORBIDDEN,
+        ].map(Number).includes(Number(store.status))
+      ) {
+        throw new BadRequestException(
+          `「${store.storeName}」当前状态（${this.getStatusText(store.status)}）不可删除，请先下线或等待审核完成`,
+        );
+      }
+    }
+    if (stores.length) {
+      await this.storeRepository.delete(stores.map((item) => item.id));
+    }
+    return true;
+  }
+
+  // 编辑门店（基础资料直接保存，不改动审核状态；驳回的新增门店走 reapplyBranch）
+  async updateStore(storeData: any, userInfo?: UserInfoDto): Promise<any> {
+    const store = await this.findOwnedStore(storeData.id || storeData.storeId, userInfo);
+
     const patch: Partial<StoreEntity> = { updatedAt: new Date() };
+    if (storeData.storeName !== undefined) {
+      const storeName = String(storeData.storeName || '').trim();
+      if (!storeName) throw new BadRequestException('门店名称不能为空');
+      if (storeName.length > 50) throw new BadRequestException('门店名称不能超过50个字符');
+      patch.storeName = storeName;
+    }
     if (storeData.contactInfo !== undefined) {
       const contactInfo = String(storeData.contactInfo || '').trim();
       if (contactInfo.length > 50) {
@@ -130,8 +496,16 @@ export class StoreService {
       }
       patch.contactInfo = contactInfo;
     }
-    await this.storeRepository.update(storeData.id, patch);
-    return this.storeRepository.findOne({ where: { id: storeData.id } });
+    const detailAddress = storeData.detail_address ?? storeData.detailAddress;
+    if (detailAddress !== undefined) {
+      const address = String(detailAddress || '').trim();
+      if (!address || address.length > 255) {
+        throw new BadRequestException('门店详细地址不能为空且不能超过255个字符');
+      }
+      patch.detail_address = address;
+    }
+    await this.storeRepository.update(store.id, patch);
+    return this.storeRepository.findOne({ where: { id: store.id } });
   }
 
   /**
@@ -153,15 +527,11 @@ export class StoreService {
   async updateStoreAndSubmitAudit(
     dto: UpdateStoreDTO,
     userId: number,
+    userInfo?: UserInfoDto,
   ): Promise<{ auditId: number; message: string }> {
-    let storeId = dto.storeId;
+    const storeId = dto.storeId;
     // 1. 权限校验：用户是否属于该门店的商家
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+    const store = await this.findOwnedStore(storeId, userInfo);
     const allowModifyStatusList = [
       StoreStatusEnum.OFFLINE, // 已下线
       StoreStatusEnum.PENDING_AUDIT, // 审核中
@@ -250,15 +620,11 @@ export class StoreService {
    * @returns 
    */
   async modifyShopAvatar( dto: any,
-    userId: number,):Promise<{ auditId: number; message: string }> {
-    let storeId = dto.storeId;
+    userId: number,
+    userInfo?: UserInfoDto,):Promise<{ auditId: number; message: string }> {
+    const storeId = Number(dto.storeId);
     // 1. 权限校验：用户是否属于该门店的商家
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+    const store = await this.findOwnedStore(storeId, userInfo);
     // 5. 生成修改前后快照（JSON格式，对齐前端参数）
     const beforeData = {
       store: {
@@ -291,19 +657,13 @@ export class StoreService {
    * 获取门店信息
    * @param storeId 门店ID
    */
-  async getStoreInfo(storeId: number): Promise<any> {
+  async getStoreInfo(storeId: number, userInfo?: UserInfoDto): Promise<any> {
     try {
-      const store = await this.storeRepository.findOne({
-        where: { id: storeId },
-      });
+      const store = await this.findOwnedStore(storeId, userInfo);
       const auditLog = await this.auditRepo.findOne({
-      where: { targetType: AuditTargetType.STORE_MODIFY, targetId: storeId },
+      where: { targetType: AuditTargetType.STORE_MODIFY, targetId: Number(storeId) },
       order: { createdAt: 'DESC' },
     });
-
-      if (!store) {
-        throw new NotFoundException('门店不存在');
-      }
       // 环境照片列表（uploadPhotos 写入 envPhoto，逗号分隔存储）
       const photos = (store.envPhoto || '')
         .split(',')
@@ -329,17 +689,12 @@ export class StoreService {
   /**
    * 更新门店公告
    */
-  async updateNotice(dto: any): Promise<any> {
+  async updateNotice(dto: any, userInfo?: UserInfoDto): Promise<any> {
     const notice = String(dto.notice ?? '').trim();
     if (notice.length > 200) {
       throw new BadRequestException('门店公告不能超过200字');
     }
-    const store = await this.storeRepository.findOne({
-      where: { id: Number(dto.storeId) },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+    const store = await this.findOwnedStore(dto.storeId, userInfo);
     store.notice = notice;
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
@@ -349,17 +704,12 @@ export class StoreService {
   /**
    * 更新门店简介
    */
-  async updateIntro(dto: any): Promise<any> {
+  async updateIntro(dto: any, userInfo?: UserInfoDto): Promise<any> {
     const intro = String(dto.intro ?? dto.remark ?? '').trim();
     if (intro.length > 200) {
       throw new BadRequestException('门店简介不能超过200字');
     }
-    const store = await this.storeRepository.findOne({
-      where: { id: Number(dto.storeId) },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+    const store = await this.findOwnedStore(dto.storeId, userInfo);
     store.remark = intro;
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
@@ -369,13 +719,8 @@ export class StoreService {
   /**
    * 上传门店照片（追加到环境照片 envPhoto，逗号分隔存储）
    */
-  async uploadPhotos(dto: any): Promise<any> {
-    const store = await this.storeRepository.findOne({
-      where: { id: Number(dto.storeId) },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+  async uploadPhotos(dto: any, userInfo?: UserInfoDto): Promise<any> {
+    const store = await this.findOwnedStore(dto.storeId, userInfo);
     const rawPhotos: any[] = Array.isArray(dto.photos)
       ? dto.photos
       : String(dto.photos || '').split(',');
@@ -412,13 +757,8 @@ export class StoreService {
   /**
    * 申请解除合作（提交平台审核，审核通过后门店下线）
    */
-  async applyTerminate(dto: any, userId: number): Promise<any> {
-    const store = await this.storeRepository.findOne({
-      where: { id: dto.storeId },
-    });
-    if (!store) {
-      throw new NotFoundException('门店不存在');
-    }
+  async applyTerminate(dto: any, userId: number, userInfo?: UserInfoDto): Promise<any> {
+    const store = await this.findOwnedStore(dto.storeId, userInfo);
     const auditLog = this.auditRepo.create({
       targetType: AuditTargetType.STORE_MODIFY,
       targetId: store.id,
@@ -443,11 +783,12 @@ export class StoreService {
   /**
    * 门店调控记录（来源：门店信息/头像审核记录）
    */
-  async getRegulateRecords(storeId: number): Promise<any> {
+  async getRegulateRecords(storeId: number, userInfo?: UserInfoDto): Promise<any> {
+    await this.findOwnedStore(storeId, userInfo);
     const logs = await this.auditRepo.find({
       where: [
-        { targetType: AuditTargetType.STORE_MODIFY, targetId: storeId },
-        { targetType: AuditTargetType.STORE_AVATAR, targetId: storeId },
+        { targetType: AuditTargetType.STORE_MODIFY, targetId: Number(storeId) },
+        { targetType: AuditTargetType.STORE_AVATAR, targetId: Number(storeId) },
       ],
       order: { createdAt: 'DESC' },
     });
@@ -494,12 +835,13 @@ export class StoreService {
   /**
    * 统一处理门店营业状态操作
    */
-  async handleStoreOperation(operationType: StoreOperationTypeEnum, dto: any) {
+  async handleStoreOperation(operationType: StoreOperationTypeEnum, dto: any, userInfo?: UserInfoDto) {
     const { storeId, delay = 5 } = dto;
 
-    // 1. 查询门店（排除永久封禁的门店）
+    // 1. 查询门店并校验归属（排除永久封禁的门店）
+    const ownedStore = await this.findOwnedStore(storeId, userInfo);
     const store = await this.storeRepository.findOne({
-      where: { id: storeId, status: Not(StoreStatusEnum.FORBIDDEN) },
+      where: { id: ownedStore.id, status: Not(StoreStatusEnum.FORBIDDEN) },
     });
     if (!store) {
       throw new NotFoundException(`门店ID ${storeId} 不存在或已被永久封禁`);

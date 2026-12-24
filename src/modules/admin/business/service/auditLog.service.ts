@@ -46,7 +46,9 @@ export class AuditLogService {
    */
   async pageAuditLogQuery(parameter: any): Promise<PageListVo> {
     try {
-      const [pageIndex, pageSize] = [parameter.page, parameter.size];
+      const pageIndex = Math.max(1, Number(parameter.page) || 1);
+      const pageSize = Math.min(200, Math.max(1, Number(parameter.size) || 10));
+      const targetTypeNum = Number(parameter.targetType);
       let qb = this.auditLogRepository
         .createQueryBuilder('audit')
         .leftJoinAndMapOne(
@@ -64,11 +66,11 @@ export class AuditLogService {
         // 2. 根据目标类型（1=商家/2、3=门店/4=商品/5=骑手）动态关联目标表
         .leftJoin(
           // 动态判断关联的实体表
-          parameter.targetType === 1
+          targetTypeNum === 1
             ? BusinessEntity
-            : parameter.targetType === 2 || parameter.targetType === 3
+            : targetTypeNum === 2 || targetTypeNum === 3 || targetTypeNum === 6
             ? StoreEntity
-            : parameter.targetType === 4
+            : targetTypeNum === 4
             ? ProductEntity
             : UserEntity, // 替换为你的骑手实体类路径
           'target', // 统一别名：target
@@ -85,7 +87,7 @@ export class AuditLogService {
           'audit.store', // 门店数据映射到audit.store
           StoreEntity,
           'store',
-          '(audit.targetType = 2 or audit.targetType = 3) AND audit.targetId = store.id',
+          '(audit.targetType = 2 or audit.targetType = 3 or audit.targetType = 6) AND audit.targetId = store.id',
         )
         .leftJoinAndMapOne(
           'audit.product', // 商品数据映射到audit.product
@@ -186,6 +188,7 @@ export class AuditLogService {
         .take(pageSize);
 
       const [data, count] = await qb.getManyAndCount();
+      await this.attachBranchBusinesses(data);
       return {
         ...{ content: data },
         page: pageIndex,
@@ -233,7 +236,7 @@ export class AuditLogService {
           'audit.store',
           StoreEntity,
           'store',
-          '(audit.targetType = 2 OR audit.targetType = 3) AND audit.targetId = store.id',
+          '(audit.targetType = 2 OR audit.targetType = 3 OR audit.targetType = 6) AND audit.targetId = store.id',
         )
         .leftJoinAndMapOne(
           'audit.product',
@@ -247,6 +250,7 @@ export class AuditLogService {
       if (!audit) {
         throw new HttpException('审核记录不存在', HttpStatus.NOT_FOUND);
       }
+      await this.attachBranchBusinesses([audit]);
 
       // 2. 格式化数据（如时间、状态文本）
       return {
@@ -266,11 +270,40 @@ export class AuditLogService {
         // operatorName: audit.operator?.name || '-',
       };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       Logger.error(`查询审核详情失败：${error.message}`);
       throw new HttpException(
         '查询审核详情失败',
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
+    }
+  }
+
+  /**
+   * 新增门店申请（type=6）的门店关联的是分公司门店，公司信息从 afterData.businessId 补充挂载到 business 字段
+   */
+  private async attachBranchBusinesses(rows: AuditLogEntity[]): Promise<void> {
+    const ids = new Set<number>();
+    for (const row of rows) {
+      if (Number(row.targetType) !== AuditTargetType.STORE_CREATE) continue;
+      const bid = Number(
+        row.afterData?.businessId || (row as any).store?.business_id,
+      );
+      if (bid > 0) ids.add(bid);
+    }
+    if (!ids.size) return;
+    const businesses = await this.auditLogRepository.manager
+      .getRepository(BusinessEntity)
+      .createQueryBuilder('b')
+      .whereInIds([...ids])
+      .getMany();
+    const map = new Map(businesses.map((item) => [Number(item.id), item]));
+    for (const row of rows) {
+      if (Number(row.targetType) !== AuditTargetType.STORE_CREATE) continue;
+      const bid = Number(
+        row.afterData?.businessId || (row as any).store?.business_id,
+      );
+      (row as any).business = map.get(bid) || null;
     }
   }
   // 辅助方法：时间格式化
@@ -316,6 +349,8 @@ export class AuditLogService {
       log.reason =
         log.targetType === AuditTargetType.BUSINESS
           ? '商家入驻审核通过'
+          : log.targetType === AuditTargetType.STORE_CREATE
+          ? '新增门店审核通过'
           : log.targetType === AuditTargetType.PRODUCT
           ? '商品审核通过'
           : log.afterData && log.afterData.applyTerminate
@@ -358,6 +393,7 @@ export class AuditLogService {
               }
             }
           }
+          store.syncOnlineStatus();
           store.updatedAt = new Date();
           await queryRunner.manager.save(StoreEntity, store);
         }
@@ -410,6 +446,48 @@ export class AuditLogService {
           store.avatarImg = log.afterData.store.avatarUrl || store.avatarImg;
           await queryRunner.manager.save(StoreEntity, store);
         }
+      } else if (log.targetType === AuditTargetType.STORE_CREATE) {
+        // 新增门店审核通过：回写申请信息，门店置为审核通过待上线（商家可手动上线营业）
+        const store = await queryRunner.manager.findOne(StoreEntity, {
+          where: { id: log.targetId },
+        });
+        if (!store) {
+          throw new NotFoundException('申请新增的门店不存在或已被删除');
+        }
+        const businessId = Number(
+          log.afterData?.businessId || store.business_id,
+        );
+        const company = await queryRunner.manager.findOne(BusinessEntity, {
+          where: { id: businessId },
+        });
+        if (!company || Number(company.status) !== Number(BusinessStatusEnum.ACTIVE)) {
+          throw new BadRequestException('所属公司主体状态非正常，无法通过分店审核');
+        }
+        const patch = log.afterData?.store || {};
+        if (patch.storeName !== undefined) store.storeName = patch.storeName;
+        if (patch.detail_address !== undefined || patch.detailAddress !== undefined) {
+          store.detail_address = patch.detail_address ?? patch.detailAddress;
+        }
+        if (patch.district_code !== undefined) {
+          store.district_code = String(patch.district_code || '').slice(0, 6);
+        }
+        if (patch.contactInfo !== undefined || patch.contactPhone !== undefined) {
+          store.contactInfo = patch.contactInfo ?? patch.contactPhone;
+        }
+        if (patch.avatarImg !== undefined || patch.avatarUrl !== undefined) {
+          store.avatarImg = patch.avatarImg ?? patch.avatarUrl;
+        }
+        if (patch.doorPhoto !== undefined) store.doorPhoto = patch.doorPhoto;
+        if (patch.envPhoto !== undefined) store.envPhoto = patch.envPhoto;
+        if (patch.remark !== undefined) store.remark = patch.remark;
+        if (patch.notice !== undefined) store.notice = patch.notice;
+        if (patch.latitude !== undefined) store.latitude = patch.latitude;
+        if (patch.longitude !== undefined) store.longitude = patch.longitude;
+        store.status = StoreStatusEnum.AUDIT_APPROVED;
+        store.offlineType = OfflineType.ACTIVE;
+        store.syncOnlineStatus();
+        store.updatedAt = new Date();
+        await queryRunner.manager.save(StoreEntity, store);
       } else if (log.targetType === AuditTargetType.PRODUCT) {
         // 商品审核通过：商品可上架售卖
         const product = await queryRunner.manager.findOne(ProductEntity, {
@@ -603,9 +681,25 @@ export class AuditLogService {
             );
           }
           store.status = StoreStatusEnum.AUDIT_REJECTED;
+          store.syncOnlineStatus();
           await queryRunner.manager.save(StoreEntity, store);
           targetInfo = { storeId: store.id, storeStatus: store.status };
         }
+      } else if (auditLog.targetType === AuditTargetType.STORE_CREATE) {
+        // 新增门店审核驳回：门店置为审核驳回，商家可在门店列表修改后重新提交
+        const store = await queryRunner.manager.findOne(StoreEntity, {
+          where: { id: auditLog.targetId },
+        });
+        if (!store) {
+          throw new NotFoundException(
+            `审核记录关联的门店ID: ${auditLog.targetId} 不存在`,
+          );
+        }
+        store.status = StoreStatusEnum.AUDIT_REJECTED;
+        store.syncOnlineStatus();
+        store.updatedAt = new Date();
+        await queryRunner.manager.save(StoreEntity, store);
+        targetInfo = { storeId: store.id, storeStatus: store.status };
       } else if (auditLog.targetType === AuditTargetType.PRODUCT) {
         // 商品审核驳回：商品置为审核拒绝
         const product = await queryRunner.manager.findOne(ProductEntity, {

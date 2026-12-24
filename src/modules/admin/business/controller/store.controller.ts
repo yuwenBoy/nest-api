@@ -37,9 +37,21 @@ export class StoreController {
    */
    @ApiOperation({ summary: '新增门店' })
    @Post('/add')
-   addUser(@Body() addUserDto: [],@CurrentUser() userInfo: UserInfoDto): Promise<any> {
-     Logger.log(`新增品类接收参数：${JSON.stringify(addUserDto)}`);
-     return this.storeService.createStore(addUserDto,userInfo.business_id);
+   addUser(@Body() addUserDto: any,@CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     Logger.log(`新增门店接收参数：${JSON.stringify(addUserDto)}`);
+     return this.storeService.createStore(addUserDto,userInfo);
+   }
+
+   @ApiOperation({ summary: '新增门店驳回后修改并重新提交审核' })
+   @Post('/reapplyBranch')
+   reapplyBranch(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.storeService.reapplyBranch(dto, userInfo);
+   }
+
+   @ApiOperation({ summary: '删除门店' })
+   @Post('/delete')
+   deleteStore(@Body() ids: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.storeService.deleteStores(ids, userInfo);
    }
 
    @Get('/getStoreList')
@@ -57,9 +69,9 @@ export class StoreController {
     */
    @ApiOperation({ summary: '编辑门店' })
    @Post('/edit')
-   updateUser(@Body() entityDto: []): Promise<any> {
-     Logger.log(`编辑品类接收参数：${JSON.stringify(entityDto)}`);
-     return this.storeService.updateStore(entityDto);
+   updateUser(@Body() entityDto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     Logger.log(`编辑门店接收参数：${JSON.stringify(entityDto)}`);
+     return this.storeService.updateStore(entityDto, userInfo);
    }
 
     /**
@@ -74,7 +86,7 @@ export class StoreController {
     @CurrentUser() userInfo: UserInfoDto,
   ) {
     const userId = userInfo.id; // 从token解析的用户ID
-    return this.storeService.updateStoreAndSubmitAudit(dto, userId);
+    return this.storeService.updateStoreAndSubmitAudit(dto, userId, userInfo);
   }
 
    /**
@@ -90,7 +102,7 @@ export class StoreController {
     @CurrentUser() userInfo: UserInfoDto,
   ) {
     const userId = userInfo.id; // 从token解析的用户ID
-    return this.storeService.modifyShopAvatar(dto, userId);
+    return this.storeService.modifyShopAvatar(dto, userId, userInfo);
   }
 
   
@@ -100,9 +112,9 @@ export class StoreController {
   * @param dto
   */
   @Post('getShopInfo')
-  async getShopInfo(@Body() dto: any): Promise<any> {
+  async getShopInfo(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
     const storeId = dto.storeId;
-    const result = await this.storeService.getStoreInfo(storeId);
+    const result = await this.storeService.getStoreInfo(storeId, userInfo);
     return result;
   }
 
@@ -111,8 +123,8 @@ export class StoreController {
    */
   @ApiOperation({ summary: '更新门店公告' })
   @Post('updateNotice')
-  async updateNotice(@Body() dto: any): Promise<any> {
-    return this.storeService.updateNotice(dto);
+  async updateNotice(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+    return this.storeService.updateNotice(dto, userInfo);
   }
 
   /**
@@ -120,8 +132,8 @@ export class StoreController {
    */
   @ApiOperation({ summary: '更新门店简介' })
   @Post('updateIntro')
-  async updateIntro(@Body() dto: any): Promise<any> {
-    return this.storeService.updateIntro(dto);
+  async updateIntro(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+    return this.storeService.updateIntro(dto, userInfo);
   }
 
   /**
@@ -129,8 +141,8 @@ export class StoreController {
    */
   @ApiOperation({ summary: '上传门店照片' })
   @Post('uploadPhotos')
-  async uploadPhotos(@Body() dto: any): Promise<any> {
-    return this.storeService.uploadPhotos(dto);
+  async uploadPhotos(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+    return this.storeService.uploadPhotos(dto, userInfo);
   }
 
   /**
@@ -142,7 +154,7 @@ export class StoreController {
     @Body() dto: any,
     @CurrentUser() userInfo: UserInfoDto,
   ): Promise<any> {
-    return this.storeService.applyTerminate(dto, userInfo.id);
+    return this.storeService.applyTerminate(dto, userInfo.id, userInfo);
   }
 
   /**
@@ -150,39 +162,39 @@ export class StoreController {
    */
   @ApiOperation({ summary: '门店调控记录' })
   @Get('getRegulateRecords')
-  async getRegulateRecords(@Query('storeId') storeId: number): Promise<any> {
-    return this.storeService.getRegulateRecords(Number(storeId));
+  async getRegulateRecords(@Query('storeId') storeId: number, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+    return this.storeService.getRegulateRecords(Number(storeId), userInfo);
   }
 
    // case 1：立即上线
   @Post('online')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '门店立即上线', description: '恢复门店营业状态' })
-  async onlineShop(@Body() dto: StoreOperationDto) {
-    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.ONLINE_NOW, dto);
+  async onlineShop(@Body() dto: StoreOperationDto, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.ONLINE_NOW, dto, userInfo);
   }
 
   // case 2：5分钟后关店
   @Post('close-delay')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '门店延时关店', description: '设置门店N分钟后自动暂停营业' })
-  async closeShopDelay(@Body() dto: StoreOperationDto) {
-    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.DELAY_PAUSE, dto);
+  async closeShopDelay(@Body() dto: StoreOperationDto, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.DELAY_PAUSE, dto, userInfo);
   }
 
   // case 3：立即关店
   @Post('close-immediate')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '门店立即关店', description: '立即暂停营业中的门店' })
-  async closeShopImmediate(@Body() dto: StoreOperationDto) {
-    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.PAUSE_NOW, dto);
+  async closeShopImmediate(@Body() dto: StoreOperationDto, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.PAUSE_NOW, dto, userInfo);
   }
 
   // case 4：门店下线
   @Post('offline')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '门店下线', description: '手动将门店转为已下线状态' })
-  async offlineShop(@Body() dto: StoreOperationDto) {
-    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.OFFLINE_MANUAL, dto);
+  async offlineShop(@Body() dto: StoreOperationDto, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.OFFLINE_MANUAL, dto, userInfo);
   }
 }

@@ -22,6 +22,7 @@ import { ProductSpecAttrOptionEntity } from '../../../entities/product/product_s
 import { ProductSpecAttrRelationEntity } from '../../../entities/product/product_spec_attr_relation.entity';
 import { DynamicAttributeValueEntity } from '../../../entities/admin/dynamic_attribute_value.entity';
 import { StoreEntity } from '../../../entities/store/store.entity';
+import { AuthStoreFilterGuard } from '../../common/auth/auth.store.guard';
 
 /**
  * 产品模块表
@@ -56,6 +57,7 @@ import { StoreEntity } from '../../../entities/store/store.entity';
     ProductService,
     ProductGroupService,
     ProductCategoryService,
+    AuthStoreFilterGuard,
   ],
 })
 export class ProductModule {}

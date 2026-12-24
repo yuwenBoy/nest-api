@@ -25,6 +25,11 @@ export class CreateMerchantApplicationDto {
   @IsNotEmpty()
   address: string;
 
+  /** 首店门店名称（不填默认取商家名称） */
+  @IsOptional()
+  @IsString()
+  storeName?: string;
+
   @IsNotEmpty()
   @IsString()
   businessLicense: string;

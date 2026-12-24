@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -211,7 +212,7 @@ export class BusinessService {
         .leftJoin(
           parameter.targetType === AuditTargetType.BUSINESS
             ? BusinessEntity
-            : parameter.targetType === AuditTargetType.STORE_MODIFY || parameter.targetType === AuditTargetType.STORE_AVATAR
+            : parameter.targetType === AuditTargetType.STORE_MODIFY || parameter.targetType === AuditTargetType.STORE_AVATAR || parameter.targetType === AuditTargetType.STORE_CREATE || Number(parameter.targetType) === AuditTargetType.STORE_CREATE
             ? StoreEntity
             : UserEntity,
           'target',
@@ -229,10 +230,11 @@ export class BusinessService {
           'audit.store',
           StoreEntity,
           'store',
-          '(audit.targetType = :storeModifyType OR audit.targetType = :storeAvatarType) AND audit.targetId = store.id',
+          '(audit.targetType = :storeModifyType OR audit.targetType = :storeAvatarType OR audit.targetType = :storeCreateType) AND audit.targetId = store.id',
           { 
             storeModifyType: AuditTargetType.STORE_MODIFY,
             storeAvatarType: AuditTargetType.STORE_AVATAR,
+            storeCreateType: AuditTargetType.STORE_CREATE,
           },
         )
         .leftJoinAndMapOne(
@@ -275,9 +277,10 @@ export class BusinessService {
                   businessType: AuditTargetType.BUSINESS,
                   title: `%${parameter.title}%` 
                 })
-                .orWhere('(audit.targetType = :storeModifyType OR audit.targetType = :storeAvatarType) AND store.storeName LIKE :title', { 
+                .orWhere('(audit.targetType = :storeModifyType OR audit.targetType = :storeAvatarType OR audit.targetType = :storeCreateType) AND store.storeName LIKE :title', { 
                   storeModifyType: AuditTargetType.STORE_MODIFY,
                   storeAvatarType: AuditTargetType.STORE_AVATAR,
+                  storeCreateType: AuditTargetType.STORE_CREATE,
                   title: `%${parameter.title}%` 
                 });
             } else {
@@ -317,14 +320,45 @@ export class BusinessService {
     return this.merchantRepository.manager.transaction(
       async (transactionalEntityManager) => {
         try {
+          const businessLicense = String(dto.businessLicense || '').trim();
+          const title = String(dto.title || '').trim();
+          const storeName = String(dto.storeName || '').trim() || title;
+
+          // 同一营业执照不允许重复入驻；老商家开分店应登录后在门店列表申请
+          const existingMerchants = await transactionalEntityManager.find(
+            BusinessEntity,
+            { where: { businessLicense } },
+          );
+          if (
+            existingMerchants.some(
+              (item) => Number(item.status) === Number(BusinessStatusEnum.APPLYIN),
+            )
+          ) {
+            throw new BadRequestException(
+              '该营业执照已有入驻申请正在审核中，请勿重复提交',
+            );
+          }
+          if (
+            existingMerchants.some((item) =>
+              [
+                Number(BusinessStatusEnum.ACTIVE),
+                Number(BusinessStatusEnum.END),
+              ].includes(Number(item.status)),
+            )
+          ) {
+            throw new BadRequestException(
+              '该公司已完成入驻，请使用商家账号登录后在「门店列表」申请新增门店',
+            );
+          }
+
           // 创建商家实体
           const merchant = transactionalEntityManager.create(BusinessEntity, {
-            title: dto.title,
+            title,
             contactName: dto.contactName,
             contactPhone: dto.contactPhone,
             email: dto.email,
             address: dto.address,
-            businessLicense: dto.businessLicense,
+            businessLicense,
             healthLicense: dto.healthLicense,
             logoUrl: dto.logoUrl,
             coverUrl: dto.coverUrl,
@@ -341,12 +375,13 @@ export class BusinessService {
             status: AuditStatusEnum.PENDING,
             beforeData: null,
             afterData: {
-              title: dto.title,
+              title,
+              storeName,
               contactName: dto.contactName,
               contactPhone: dto.contactPhone,
               email: dto.email,
               address: dto.address,
-              businessLicense: dto.businessLicense,
+              businessLicense,
               healthLicense: dto.healthLicense,
               logoUrl: dto.logoUrl,
               coverUrl: dto.coverUrl,
@@ -358,19 +393,20 @@ export class BusinessService {
           // 保存审核记录
           const savedAuditLog = await transactionalEntityManager.save(auditLog);
 
-          // 创建首个门店
+          // 创建首个门店（随公司入驻审核一并审核，通过后统一置为可上线状态）
           const firstStore = transactionalEntityManager.create(StoreEntity, {
-            storeName: '默认门店',
+            storeName,
             business_id: savedMerchant.id,
-            address: savedMerchant.address,
-            // status: StoreStatusEnum.APPLYIN, // 待审核
-            // online: StoreOnlineEnum.DOWNLINE, // 门店已下线
+            detail_address: savedMerchant.address,
+            district_code: '',
+            status: StoreStatusEnum.PENDING_AUDIT,
+            online: StoreOnlineEnum.DOWNLINE,
             contactInfo: savedMerchant.contactPhone,
-            remark: '门店简介：新店开业，请多多关照',
-            notice: '你好，欢迎光临',
-            // latitude:0.3,
-            // longitude:0.3
-            avatarImg: '',
+            doorPhoto: '',
+            envPhoto: '',
+            remark: dto.description || '',
+            notice: '',
+            avatarImg: String(savedMerchant.logoUrl || ''),
             isDefault: 1, // 默认门店
           });
 
@@ -412,8 +448,13 @@ export class BusinessService {
 
           return savedAuditLog;
         } catch (error) {
-          console.error('审核失败', error);
-          throw new Error('审核失败');
+          console.error('商家入驻申请提交失败', error);
+          if (error instanceof HttpException) {
+            throw error;
+          }
+          throw new BadRequestException(
+            `入驻申请提交失败：${error?.message || '请稍后重试'}`,
+          );
         }
       },
     );
@@ -501,6 +542,7 @@ export class BusinessService {
     });
     for (const store of stores) {
       store.status = StoreStatusEnum.AUDIT_APPROVED;
+      store.syncOnlineStatus();
       await transactionalEntityManager.save(store);
     }
 

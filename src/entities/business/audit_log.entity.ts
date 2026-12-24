@@ -17,7 +17,7 @@ export class AuditLogEntity extends BusinessBaseEntity {
     name: 'targetType', 
     type: 'int',
     enum: AuditTargetType,
-    comment: '目标类型（1=商家，2=门店信息修改，3=门店头像修改，4=商品，5=骑手）' 
+    comment: '目标类型（1=商家，2=门店信息修改，3=门店头像修改，4=商品，5=骑手，6=新增门店申请）' 
   })
   targetType: AuditTargetType;
 

@@ -7,6 +7,7 @@ export enum AuditTargetType {
   STORE_AVATAR = 3,   // 门店头像修改
   PRODUCT = 4,        // 商品审核（预留）
   RIDER = 5,          // 骑手审核（预留）
+  STORE_CREATE = 6,   // 新增门店申请
 }
 
 /**
@@ -27,6 +28,7 @@ export const AuditTargetTypeDesc: Record<AuditTargetType, string> = {
   [AuditTargetType.STORE_AVATAR]: '门店头像修改',
   [AuditTargetType.PRODUCT]: '商品',
   [AuditTargetType.RIDER]: '骑手',
+  [AuditTargetType.STORE_CREATE]: '新增门店申请',
 };
 
 /**

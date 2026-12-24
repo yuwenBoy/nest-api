@@ -65,6 +65,7 @@ export class StoreEntity extends BusinessBaseEntity {
     @Column({type:'varchar',name:'avatar_img',comment:'门店头像'})
     avatarImg:string;
         
+      @ManyToOne(() => BusinessEntity, { nullable: true })
       @JoinColumn({ name: 'business_id' }) // 明确指定外键字段名
       business: BusinessEntity;   
 
