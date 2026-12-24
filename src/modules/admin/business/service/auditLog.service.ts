@@ -12,7 +12,7 @@ import {
   InjectRepository,
 } from '@nestjs/typeorm';
 import { BusinessEntity } from '../../../../entities/business/business.entity';
-import { Connection, Repository } from 'typeorm';
+import { Brackets, Connection, Repository } from 'typeorm';
 import {
   BusinessStatusEnum,
   ProductAuditStatusEnum,
@@ -106,9 +106,14 @@ export class AuditLogService {
           'bc',
           'audit.targetType = 1 AND audit.targetId = bc.business_id',
         )
-        .where(parameter.status ? 'audit.status = :status' : '', {
-          status: parameter.status || 0,
-        })
+        .where(
+          parameter.status !== undefined &&
+            parameter.status !== null &&
+            parameter.status !== ''
+            ? 'audit.status = :status'
+            : '1=1',
+          { status: parameter.status },
+        )
         // 新增：目标类型筛选
         .andWhere(
           parameter.targetType ? 'audit.targetType = :targetType' : '1=1',
@@ -122,6 +127,47 @@ export class AuditLogService {
           {
             applicantId: parameter.applicantId,
           },
+        )
+        // 审核人ID筛选
+        .andWhere(
+          parameter.operatorId ? 'audit.operatorId = :operatorId' : '1=1',
+          { operatorId: parameter.operatorId },
+        )
+        // 提交时间范围筛选
+        .andWhere(
+          parameter.createdAtStart
+            ? 'audit.createdAt >= :createdAtStart'
+            : '1=1',
+          { createdAtStart: parameter.createdAtStart ? `${parameter.createdAtStart} 00:00:00` : undefined },
+        )
+        .andWhere(
+          parameter.createdAtEnd ? 'audit.createdAt <= :createdAtEnd' : '1=1',
+          { createdAtEnd: parameter.createdAtEnd ? `${parameter.createdAtEnd} 23:59:59` : undefined },
+        )
+        // 审核时间范围筛选
+        .andWhere(
+          parameter.auditAtStart ? 'audit.auditAt >= :auditAtStart' : '1=1',
+          { auditAtStart: parameter.auditAtStart ? `${parameter.auditAtStart} 00:00:00` : undefined },
+        )
+        .andWhere(
+          parameter.auditAtEnd ? 'audit.auditAt <= :auditAtEnd' : '1=1',
+          { auditAtEnd: parameter.auditAtEnd ? `${parameter.auditAtEnd} 23:59:59` : undefined },
+        )
+        // 关键词模糊查询：审核ID / 商家名称 / 门店名称 / 商品名称 / 申请人 / 审核人
+        .andWhere(
+          parameter.keyword
+            ? new Brackets((qb) => {
+                const kw = String(parameter.keyword).trim();
+                if (/^\d+$/.test(kw)) {
+                  qb.orWhere('audit.id = :idKeyword', { idKeyword: Number(kw) });
+                }
+                qb.orWhere('business.title LIKE :keyword', { keyword: `%${kw}%` })
+                  .orWhere('store.storeName LIKE :keyword', { keyword: `%${kw}%` })
+                  .orWhere('product.productName LIKE :keyword', { keyword: `%${kw}%` })
+                  .orWhere('user.cname LIKE :keyword', { keyword: `%${kw}%` })
+                  .orWhere('user1.cname LIKE :keyword', { keyword: `%${kw}%` });
+              })
+            : '1=1',
         )
         // 原有商家名称模糊查询（适配目标类型）
         // .andWhere(
@@ -386,6 +432,104 @@ export class AuditLogService {
       // 释放连接
       await queryRunner.release();
     }
+  }
+
+  /**
+   * 统一提取待审核ID列表（兼容单条与批量）
+   */
+  private normalizeAuditIds(dto: { auditId?: number; auditIds?: number[] }): number[] {
+    const rawIds = Array.isArray(dto.auditIds)
+      ? dto.auditIds
+      : dto.auditId !== undefined && dto.auditId !== null
+      ? [dto.auditId]
+      : [];
+    return [...new Set(rawIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))];
+  }
+
+  /**
+   * 批量审核通过
+   * 逐条复用单条审核通过的事务逻辑，单条失败不影响其他记录
+   */
+  async batchPass(dto: any) {
+    const ids = this.normalizeAuditIds(dto);
+    if (ids.length === 0) {
+      throw new BadRequestException('请至少选择一条审核记录');
+    }
+
+    const failed: Array<{ auditId: number; message: string }> = [];
+    let successCount = 0;
+
+    for (const auditId of ids) {
+      try {
+        await this.pass({
+          ...dto,
+          auditId,
+        });
+        successCount++;
+      } catch (error) {
+        failed.push({ auditId, message: error.message || '审核通过失败' });
+      }
+    }
+
+    return {
+      success: failed.length === 0,
+      message:
+        failed.length === 0
+          ? `批量审核通过成功，共 ${successCount} 条`
+          : `审核通过 ${successCount} 条，失败 ${failed.length} 条`,
+      data: {
+        total: ids.length,
+        successCount,
+        failCount: failed.length,
+        failed,
+      },
+    };
+  }
+
+  /**
+   * 批量审核驳回
+   * 逐条复用单条驳回的事务逻辑，单条失败不影响其他记录
+   */
+  async batchReject(dto: { auditIds?: number[]; auditId?: number; rejectReason?: string | Record<string, any> }, operatorId: number) {
+    const ids = this.normalizeAuditIds(dto);
+    if (ids.length === 0) {
+      throw new BadRequestException('请至少选择一条审核记录');
+    }
+
+    let rejectReason: Record<string, any>;
+    if (typeof dto.rejectReason === 'string') {
+      rejectReason = { '批量驳回': [{ reason: dto.rejectReason.trim() || '审核驳回' }] };
+    } else if (dto.rejectReason && typeof dto.rejectReason === 'object') {
+      rejectReason = dto.rejectReason;
+    } else {
+      rejectReason = { '批量驳回': [{ reason: '审核驳回' }] };
+    }
+
+    const failed: Array<{ auditId: number; message: string }> = [];
+    let successCount = 0;
+
+    for (const auditId of ids) {
+      try {
+        await this.rejectAuditLog({ auditId, rejectReason }, operatorId);
+        successCount++;
+      } catch (error) {
+        failed.push({ auditId, message: error.message || '审核驳回失败' });
+      }
+    }
+
+    return {
+      success: failed.length === 0,
+      message:
+        failed.length === 0
+          ? `批量驳回成功，共 ${successCount} 条`
+          : `驳回 ${successCount} 条，失败 ${failed.length} 条`,
+      data: {
+        total: ids.length,
+        successCount,
+        failCount: failed.length,
+        failed,
+      },
+    };
   }
 
   /**

@@ -47,7 +47,15 @@ redis:
 # 权限 白名单配置
 perm:
   router:
-    whitelist: [{ path: '/basic-api/auth/login', method: 'POST'  }, { path: '/basic-api/auth/logout', method: 'GET' }, { path: '/basic-api/auth/authcode', method: 'GET' },{ path: '/basic-api/upload/', method: 'GET' }]
+    whitelist:
+      - { path: '/basic-api/auth/login', method: 'POST' }
+      - { path: '/basic-api/auth/logout', method: 'GET' }
+      - { path: '/basic-api/auth/authcode', method: 'GET' }
+      - { path: '/basic-api/upload/', method: 'GET' }
+      # 商家入驻申请（免登录公开页面）所需接口
+      - { path: '/basic-api/businesscategory/main', method: 'GET' }
+      - { path: '/basic-api/business/create', method: 'POST' }
+      - { path: '/basic-api/oss/pictures', method: 'POST' }
 
 # 用户相关
 # 初始密码， 重置密码

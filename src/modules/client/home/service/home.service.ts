@@ -605,6 +605,8 @@ export class HomeService {
 
     // 查询今日营业时间状态
     const todayStatus = await this.getTodayStatus(storeId);
+    // 查询一周常规营业时间，合并为「周一至周五 09:00-22:00」这类简短文案
+    const weeklyHoursSummary = await this.getWeeklyHoursSummary(storeId);
     const isPaused = Number(store.status) === StoreStatusEnum.PAUSE;
     // 真实可下单状态：营业中 且 在营业时间内
     const isOpen =
@@ -617,7 +619,22 @@ export class HomeService {
         logo: store.avatarImg,
         phone: store.contactInfo,
         address: store.detail_address,
-        notice: store.remark,
+        notice: store.notice || store.remark,
+        remark: store.remark || '',
+        doorPhotos: store.doorPhoto
+          ? String(store.doorPhoto)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        envPhotos: store.envPhoto
+          ? String(store.envPhoto)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        latitude: store.latitude || '',
+        longitude: store.longitude || '',
         status: store.status,
         monthly_sales: 9999,
         delivery_time: estimatedTime,
@@ -625,9 +642,14 @@ export class HomeService {
         min_order_amount: minMinOrderAmount,
         business_hours: todayStatus.businessHours
           ? todayStatus.businessHours
-              .map((h) => `${h.startTime}-${h.endTime}`)
-              .join(', ')
+              .map(
+                (h) =>
+                  `${String(h.startTime).slice(0, 5)}-${String(h.endTime).slice(0, 5)}`,
+              )
+              .join(',')
           : '09:00-22:00',
+        business_hours_weekly: weeklyHoursSummary.weekly,
+        business_hours_text: weeklyHoursSummary.text,
         business_status: isPaused ? '休息中' : todayStatus.status,
         is_open: isOpen,
         delivery_areas: deliveryAreas.map((a) => ({
@@ -813,7 +835,9 @@ export class HomeService {
       .select('h')
       .from('store_hours', 'h')
       .where('h.store_id = :storeId', { storeId })
-      .andWhere('h.day_of_week = :dayOfWeek', { dayOfWeek })
+      .andWhere('h.day_of_week IN (:...days)', {
+        days: dayOfWeek === 7 ? [0, 7] : [dayOfWeek],
+      })
       .getRawMany();
 
     if (regularHours && regularHours.length > 0) {
@@ -847,6 +871,76 @@ export class HomeService {
       businessHours: null,
       tip: '未设置营业时间，默认营业',
     };
+  }
+
+  /**
+   * 汇总一周常规营业时间，按相同时段的连续星期合并（如「周一至周五 09:00-22:00」）
+   */
+  private async getWeeklyHoursSummary(
+    storeId: number,
+  ): Promise<{ weekly: string[]; text: string }> {
+    try {
+      const rows = await this.dataSource
+        .createQueryBuilder()
+        .select('h')
+        .from('store_hours', 'h')
+        .where('h.store_id = :storeId', { storeId })
+        .getRawMany();
+
+      const dayLabels: Record<number, string> = {
+        1: '周一',
+        2: '周二',
+        3: '周三',
+        4: '周四',
+        5: '周五',
+        6: '周六',
+        7: '周日',
+      };
+      const slotsByDay: Record<number, string[]> = {
+        1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [],
+      };
+
+      for (const h of rows || []) {
+        const rawDay = Number(h.day_of_week ?? h.h_day_of_week);
+        const day = rawDay === 0 ? 7 : rawDay;
+        if (!day || day < 1 || day > 7) continue;
+        const startTime = String(
+          h.start_time ?? h.h_start_time ?? '',
+        ).slice(0, 5);
+        const endTime = String(h.end_time ?? h.h_end_time ?? '').slice(0, 5);
+        if (startTime && endTime) {
+          slotsByDay[day].push(`${startTime}-${endTime}`);
+        }
+      }
+
+      const keyByDay: Record<number, string> = {};
+      for (let d = 1; d <= 7; d++) {
+        const unique = Array.from(new Set(slotsByDay[d])).sort();
+        if (unique.length) keyByDay[d] = unique.join('、');
+      }
+
+      const weekly: string[] = [];
+      let d = 1;
+      while (d <= 7) {
+        const key = keyByDay[d];
+        if (!key) {
+          d++;
+          continue;
+        }
+        let end = d;
+        while (end + 1 <= 7 && keyByDay[end + 1] === key) {
+          end++;
+        }
+        const rangeText =
+          d === end ? dayLabels[d] : `${dayLabels[d]}至${dayLabels[end]}`;
+        weekly.push(`${rangeText} ${key}`);
+        d = end + 1;
+      }
+
+      return { weekly, text: weekly.join('，') };
+    } catch (e) {
+      return { weekly: [], text: '' };
+    }
   }
 
   private formatDate(date: Date): string {

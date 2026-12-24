@@ -44,7 +44,10 @@ perm:
     whitelist: [
       { path: '/basic-api/auth/login', method: 'POST' },
       { path: '/basic-api/auth/logout', method: 'GET' },
-      { path: '/basic-api/auth/authcode', method: 'GET' }
+      { path: '/basic-api/auth/authcode', method: 'GET' },
+      { path: '/basic-api/businesscategory/main', method: 'GET' },
+      { path: '/basic-api/business/create', method: 'POST' },
+      { path: '/basic-api/oss/pictures', method: 'POST' }
     ]
 
 # 用户默认密码（不变）

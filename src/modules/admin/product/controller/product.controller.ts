@@ -87,6 +87,16 @@ export class ProductController {
     return this.productService.updateProductInfo(params);
    }
 
+   /**
+    * 快捷修改商品名称
+    */
+   @SkipLog()
+   @ApiOperation({ summary: '快捷修改商品名称' })
+   @Post('/updateProductName')
+   updateProductName(@Body() params: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+     return this.productService.updateProductName(params, userInfo);
+   }
+
     /**
     * 批量改分组、描述
     * @param params 

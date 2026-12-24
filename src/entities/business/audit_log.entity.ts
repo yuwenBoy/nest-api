@@ -54,8 +54,10 @@ export class AuditLogEntity extends BusinessBaseEntity {
 
   @Column({ name: 'auditAt', nullable: true, comment: '审核时间' })
   @Transform((row: TransformFnParams) => {
-    let timestamp: any = new Date(row.value);
-    return formatTime(timestamp / 1000);
+    if (!row.value) return null;
+    const date = new Date(row.value);
+    if (isNaN(date.getTime()) || date.getTime() <= 0) return null;
+    return formatTime(date.getTime() / 1000);
   })
   auditAt: Date;
 

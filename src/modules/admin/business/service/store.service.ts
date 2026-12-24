@@ -122,7 +122,15 @@ export class StoreService {
       throw new NotFoundException(`Store with ID ${storeData.id} not found`);
     }
 
-    await this.storeRepository.update(storeData.id, storeData);
+    const patch: Partial<StoreEntity> = { updatedAt: new Date() };
+    if (storeData.contactInfo !== undefined) {
+      const contactInfo = String(storeData.contactInfo || '').trim();
+      if (contactInfo.length > 50) {
+        throw new BadRequestException('门店电话不能超过50个字符');
+      }
+      patch.contactInfo = contactInfo;
+    }
+    await this.storeRepository.update(storeData.id, patch);
     return this.storeRepository.findOne({ where: { id: storeData.id } });
   }
 
@@ -301,8 +309,15 @@ export class StoreService {
         .split(',')
         .map((t) => t && t.trim())
         .filter(Boolean);
-      return { ...auditLog, store, photos };
+      return {
+        ...(auditLog || {}),
+        store,
+        photos,
+        notice: store.notice || '',
+        intro: store.remark || '',
+      };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
       Logger.error(`获取门店信息失败，原因：${JSON.stringify(error)}`);
       throw new HttpException(
         '获取门店信息失败',
@@ -315,32 +330,40 @@ export class StoreService {
    * 更新门店公告
    */
   async updateNotice(dto: any): Promise<any> {
+    const notice = String(dto.notice ?? '').trim();
+    if (notice.length > 200) {
+      throw new BadRequestException('门店公告不能超过200字');
+    }
     const store = await this.storeRepository.findOne({
-      where: { id: dto.storeId },
+      where: { id: Number(dto.storeId) },
     });
     if (!store) {
       throw new NotFoundException('门店不存在');
     }
-    store.notice = dto.notice || '';
+    store.notice = notice;
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
-    return { success: true, message: '公告已更新' };
+    return { message: '公告已更新', notice };
   }
 
   /**
    * 更新门店简介
    */
   async updateIntro(dto: any): Promise<any> {
+    const intro = String(dto.intro ?? dto.remark ?? '').trim();
+    if (intro.length > 200) {
+      throw new BadRequestException('门店简介不能超过200字');
+    }
     const store = await this.storeRepository.findOne({
-      where: { id: dto.storeId },
+      where: { id: Number(dto.storeId) },
     });
     if (!store) {
       throw new NotFoundException('门店不存在');
     }
-    store.remark = dto.intro || '';
+    store.remark = intro;
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
-    return { success: true, message: '简介已更新' };
+    return { message: '简介已更新', intro };
   }
 
   /**
@@ -348,25 +371,42 @@ export class StoreService {
    */
   async uploadPhotos(dto: any): Promise<any> {
     const store = await this.storeRepository.findOne({
-      where: { id: dto.storeId },
+      where: { id: Number(dto.storeId) },
     });
     if (!store) {
       throw new NotFoundException('门店不存在');
     }
-    const photos = Array.isArray(dto.photos) ? dto.photos : [dto.photos];
+    const rawPhotos: any[] = Array.isArray(dto.photos)
+      ? dto.photos
+      : String(dto.photos || '').split(',');
+    const photos = rawPhotos
+      .map((t) => String(t || '').trim())
+      .filter(Boolean);
+    if (!photos.length) {
+      throw new BadRequestException('请选择要上传的照片');
+    }
     const exists = (store.envPhoto || '')
       .split(',')
       .map((t) => t && t.trim())
       .filter(Boolean);
     for (const photo of photos) {
-      if (photo && !exists.includes(photo)) {
+      if (!exists.includes(photo)) {
         exists.push(photo);
       }
     }
-    store.envPhoto = exists.join(',');
+    const nextEnvPhoto = exists.join(',');
+    if (nextEnvPhoto.length > 250) {
+      throw new BadRequestException(
+        '门店照片存储空间有限，本次追加后超出长度限制，请减少单次上传数量',
+      );
+    }
+    store.envPhoto = nextEnvPhoto;
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
-    return { success: true, message: '照片上传成功' };
+    return {
+      message: '照片上传成功',
+      photos: exists,
+    };
   }
 
   /**
@@ -426,13 +466,24 @@ export class StoreService {
       } else if (log.targetType === AuditTargetType.STORE_MODIFY) {
         type = 3;
       }
+      const rawReason = log.reason || (log.afterData && log.afterData.reason);
+      const reasonText =
+        rawReason === null || rawReason === undefined || rawReason === '门店通过审核'
+          ? ''
+          : typeof rawReason === 'string'
+          ? rawReason
+          : JSON.stringify(rawReason);
       records.push({
         id: log.id,
         type,
         createTime: log.createdAt,
-        content:
-          log.reason ||
-          (type === 4 ? '申请解除合作' : '门店信息修改'),
+        content: reasonText
+          ? type === 4
+            ? `申请解除合作：${reasonText}`
+            : reasonText
+          : type === 4
+          ? '申请解除合作'
+          : '门店信息修改',
         operatorName:
           (operator && (operator.cname || operator.username)) || '-',
       });

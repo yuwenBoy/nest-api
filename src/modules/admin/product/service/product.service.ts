@@ -30,6 +30,16 @@ import { AuditStatusEnum, AuditTargetType } from '../../../../enum/audit_enum';
 import { UserTypeEnum } from '../../../../enum/admin_enum';
 import { resolveStoreScope, toId } from '../../../../utils/store-scope';
 
+/** 商品自动审核异常规则：命中任意一条则不自动通过，转人工审核 */
+const PRODUCT_AUDIT_RULES = {
+  maxNameLength: 60,
+  maxDescriptionLength: 500,
+  maxPrice: 99999,
+  sensitiveWords: [
+    '香烟', '电子烟', '烟草', '枪支', '弹药', '毒品', '色情', '赌博', '代开发票', '违禁品',
+  ],
+};
+
 @Injectable()
 export class ProductService {
   constructor(
@@ -482,6 +492,51 @@ export class ProductService {
     } catch (error) {
       Logger.log('批量更新失败，原因：' + error);
       return { success: false, message: '批量上下架失败，原因：' + error };
+    }
+  }
+
+  /**
+   * 快捷修改商品名称（列表页内联编辑，不动规格与其它关联数据）
+   */
+  async updateProductName(params: any, userInfo?: any): Promise<any> {
+    try {
+      const id = Number(params && params.id);
+      const name = String((params && params.productName) || '').trim();
+      if (
+        !id ||
+        !name ||
+        name.length > PRODUCT_AUDIT_RULES.maxNameLength ||
+        /[\r\n\t]/.test(name)
+      ) {
+        return {
+          success: false,
+          message: `商品名称不能为空、超过 ${PRODUCT_AUDIT_RULES.maxNameLength} 字或包含换行符`,
+        };
+      }
+      const product = await this.productRepository.findOne({ where: { id } });
+      if (!product) {
+        return { success: false, message: '商品不存在或已删除' };
+      }
+      const hitWord = PRODUCT_AUDIT_RULES.sensitiveWords.find((w) =>
+        name.includes(w),
+      );
+      if (hitWord) {
+        return { success: false, message: `商品名称包含敏感词：${hitWord}` };
+      }
+      if (product.storeId) {
+        const duplicate = await this.productRepository.findOne({
+          where: { productName: name, storeId: product.storeId, id: Not(id) },
+        });
+        if (duplicate) {
+          return { success: false, message: `同门店下已存在同名商品「${name}」` };
+        }
+      }
+      product.productName = name;
+      await this.productRepository.save(product);
+      return { success: true, message: '修改成功', productName: name };
+    } catch (error) {
+      Logger.log('快捷修改商品名称失败：' + error);
+      return { success: false, message: '修改失败，请稍后重试' };
     }
   }
 
@@ -983,6 +1038,78 @@ export class ProductService {
     }
   }
   /**
+   * 检测商品数据是否异常：命中任意规则则转人工审核，否则自动通过
+   */
+  private async checkProductAbnormal(
+    dto: SaveProductDto,
+    excludeProductId?: number,
+  ): Promise<string[]> {
+    const reasons: string[] = [];
+    const name = String(dto.productName || '').trim();
+    const description = String(dto.description || '').trim();
+
+    if (!name || name.length > PRODUCT_AUDIT_RULES.maxNameLength || /[\r\n\t]/.test(name)) {
+      reasons.push('商品名称为空、过长或包含非法字符');
+    }
+    if (description.length > PRODUCT_AUDIT_RULES.maxDescriptionLength) {
+      reasons.push(`商品描述超过 ${PRODUCT_AUDIT_RULES.maxDescriptionLength} 字`);
+    }
+
+    const hitWords = PRODUCT_AUDIT_RULES.sensitiveWords.filter(
+      (word) => name.includes(word) || description.includes(word),
+    );
+    if (hitWords.length > 0) {
+      reasons.push(`商品名称或描述包含敏感词：${hitWords.join('、')}`);
+    }
+
+    const images = Array.isArray(dto.imageUrl) ? dto.imageUrl.filter(Boolean) : [];
+    if (images.length === 0) {
+      reasons.push('缺少商品图片');
+    } else if (images.some((url) => !/^https?:\/\//i.test(url))) {
+      reasons.push('商品图片地址格式异常');
+    }
+
+    const specs = Array.isArray(dto.product_spea) ? dto.product_spea : [];
+    if (specs.length === 0) {
+      reasons.push('缺少商品规格');
+    } else {
+      for (const spec of specs) {
+        const price = Number(spec && spec.price);
+        const packingPrice = Number(spec && spec.packingPrice);
+        if (!Number.isFinite(price) || price <= 0 || price > PRODUCT_AUDIT_RULES.maxPrice) {
+          reasons.push(`规格价格异常：${spec && spec.price}`);
+          break;
+        }
+        if (
+          spec &&
+          spec.packingPrice !== undefined &&
+          spec.packingPrice !== null &&
+          spec.packingPrice !== '' &&
+          (!Number.isFinite(packingPrice) || packingPrice < 0)
+        ) {
+          reasons.push(`规格打包费异常：${spec.packingPrice}`);
+          break;
+        }
+      }
+    }
+
+    if (dto.storeId) {
+      const duplicate = await this.productRepository.findOne({
+        where: {
+          productName: name,
+          storeId: dto.storeId,
+          ...(excludeProductId ? { id: Not(excludeProductId) } : {}),
+        },
+      });
+      if (duplicate) {
+        reasons.push(`门店下已存在同名商品：${name}`);
+      }
+    }
+
+    return reasons;
+  }
+
+  /**
    * 编辑产品
    * @param dto
    * @returns
@@ -1008,37 +1135,69 @@ export class ProductService {
           }
           product.imageUrl = dto.imageUrl.map((t) => t).toString();
           product.categoryId = dto.categories[dto.categories.length - 1];
-          // 审核状态处理：平台用户编辑直接生效；商家编辑未过审商品重新进入审核
+          // 审核状态处理：平台用户编辑直接生效；商家编辑仅异常商品转人工审核，正常自动通过
           // 售卖状态保持原值，编辑不再强制上架
           const isPlatformUser =
             Number(userInfo && userInfo.userType) === UserTypeEnum.SYSTEMUSER;
-          if (isPlatformUser) {
-            product.status = ProductAuditStatusEnum.SUCCESS;
-          } else if (product.status !== ProductAuditStatusEnum.SUCCESS) {
-            product.status = ProductAuditStatusEnum.APPLYIN; // 重新进入审核
-          }
+          const abnormalReasons = isPlatformUser
+            ? []
+            : await this.checkProductAbnormal(dto, product.id);
+          const needManualAudit = abnormalReasons.length > 0;
+
+          product.status = needManualAudit
+            ? ProductAuditStatusEnum.APPLYIN
+            : ProductAuditStatusEnum.SUCCESS;
 
           // 保存产品表数据
           const savedProduct = await transactionalEntityManager.save(product);
 
-          // 商家编辑未过审商品时，重新写入审核日志
-          if (!isPlatformUser && product.status === ProductAuditStatusEnum.APPLYIN) {
-            const auditLog = transactionalEntityManager.create(AuditLogEntity, {
-              targetId: savedProduct.id,
-              targetType: AuditTargetType.PRODUCT,
-              status: AuditStatusEnum.PENDING,
-              beforeData: null,
-              afterData: {
-                productName: dto.productName,
-                description: dto.description,
-                imageUrl: dto.imageUrl,
-                storeId: product.storeId,
-                groupId: dto.groupId,
-                categories: dto.categories,
+          // 商家编辑：异常商品写入/更新待审核日志；修正后正常则自动关闭原待审核记录
+          if (!isPlatformUser) {
+            const existingPendingLog = await transactionalEntityManager.findOne(
+              AuditLogEntity,
+              {
+                where: {
+                  targetId: savedProduct.id,
+                  targetType: AuditTargetType.PRODUCT,
+                  status: AuditStatusEnum.PENDING,
+                },
               },
-              applicantId: (userInfo && userInfo.id) || null,
-            });
-            await transactionalEntityManager.save(auditLog);
+            );
+            const afterData = {
+              productName: dto.productName,
+              description: dto.description,
+              imageUrl: dto.imageUrl,
+              storeId: product.storeId,
+              groupId: dto.groupId,
+              categories: dto.categories,
+            };
+
+            if (needManualAudit) {
+              const auditReason = JSON.stringify({
+                '系统检测': abnormalReasons.map((reason) => ({ reason })),
+              });
+              if (existingPendingLog) {
+                existingPendingLog.afterData = afterData;
+                existingPendingLog.reason = auditReason;
+                await transactionalEntityManager.save(existingPendingLog);
+              } else {
+                const auditLog = transactionalEntityManager.create(AuditLogEntity, {
+                  targetId: savedProduct.id,
+                  targetType: AuditTargetType.PRODUCT,
+                  status: AuditStatusEnum.PENDING,
+                  beforeData: null,
+                  afterData,
+                  reason: auditReason,
+                  applicantId: (userInfo && userInfo.id) || null,
+                });
+                await transactionalEntityManager.save(auditLog);
+              }
+            } else if (existingPendingLog) {
+              existingPendingLog.status = AuditStatusEnum.APPROVED;
+              existingPendingLog.auditAt = new Date();
+              existingPendingLog.reason = '系统自动审核通过';
+              await transactionalEntityManager.save(existingPendingLog);
+            }
           }
 
           // 更新产品分组关联表
@@ -1265,9 +1424,13 @@ export class ProductService {
     return this.productRepository.manager.transaction(
       async (transactionalEntityManager) => {
         try {
-          // 平台用户创建的商品直接审核通过；商家创建的商品需经平台审核
+          // 平台用户创建的商品直接审核通过；商家创建的商品仅异常时转人工审核，正常自动通过
           const isPlatformUser =
             Number(userInfo && userInfo.userType) === UserTypeEnum.SYSTEMUSER;
+          const abnormalReasons = isPlatformUser
+            ? []
+            : await this.checkProductAbnormal(dto);
+          const needManualAudit = abnormalReasons.length > 0;
 
           // 创建产品实体
           const product = transactionalEntityManager.create(ProductEntity, {
@@ -1276,17 +1439,17 @@ export class ProductService {
             storeId: dto.storeId,
             imageUrl: dto.imageUrl.map((t) => t).toString(),
             categoryId: dto.categories[dto.categories.length - 1],
-            status: isPlatformUser
-              ? ProductAuditStatusEnum.SUCCESS // 平台创建直接审核通过
-              : ProductAuditStatusEnum.APPLYIN, // 商家创建进入审核
+            status: needManualAudit
+              ? ProductAuditStatusEnum.APPLYIN // 异常商品进入人工审核
+              : ProductAuditStatusEnum.SUCCESS, // 正常商品自动审核通过
             isActive: ProductSaleStatusEnum.UPSALE,
           });
 
           // 保存产品表数据
           const savedProduct = await transactionalEntityManager.save(product);
 
-          // 商家创建商品时写入审核日志，等待平台审核
-          if (!isPlatformUser) {
+          // 仅异常商品写入待审核日志，等待平台人工审核
+          if (needManualAudit) {
             const auditLog = transactionalEntityManager.create(AuditLogEntity, {
               targetId: savedProduct.id,
               targetType: AuditTargetType.PRODUCT,
@@ -1300,6 +1463,9 @@ export class ProductService {
                 groupId: dto.groupId,
                 categories: dto.categories,
               },
+              reason: JSON.stringify({
+                '系统检测': abnormalReasons.map((reason) => ({ reason })),
+              }),
               applicantId: (userInfo && userInfo.id) || null,
             });
             await transactionalEntityManager.save(auditLog);

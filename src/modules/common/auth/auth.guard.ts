@@ -44,7 +44,7 @@ export class AuthGuard implements CanActivate {
 
     // 白名单数组
     // 如果白名单内的路由就不拦截直接通过
-    if (this.hasUrl(this.urlList, request.url)) {
+    if (this.hasUrl(this.urlList, request)) {
       return true;
     }
     // 验证token的合理性以及根据token做出相应的操作
@@ -85,13 +85,13 @@ export class AuthGuard implements CanActivate {
   }
 
   // 验证该次请求是否为白名单内的路由
-  private hasUrl(urlList, url: string): boolean {
-    let flag: boolean = false;
-    urlList.forEach((item) => {
-      if (item.path.indexOf(url) >= 0) {
-        flag = true;
-      }
+  private hasUrl(urlList, request): boolean {
+    const pathOnly = (request.url || '').split('?')[0];
+    const method = String(request.method || '').toUpperCase();
+    return (urlList || []).some((item) => {
+      const methodMatch =
+        !item.method || String(item.method).toUpperCase() === method;
+      return methodMatch && pathOnly.indexOf(item.path) === 0;
     });
-    return flag;
   }
 }
