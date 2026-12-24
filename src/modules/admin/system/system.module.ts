@@ -24,6 +24,8 @@ import { ModuleController } from './controller/module.controller';
 import { OssController } from './controller/oss.controller';
 import { OssService } from './service/oss.service';
 import { QiniuService } from './service/qiniu.service';
+import { CosService } from './service/cos.service';
+import { LocalStorageService } from './service/local-storage.service';
 import { AuthModule } from './auth/auth.module';
 import { DynamicAttributeEntity } from '../../../entities/admin/dynamic_attribute.entity';
 import { dynamicAttributeController } from './controller/dynamicAttribute.controller';
@@ -75,6 +77,8 @@ import { ProductDynamicAttributeEntity } from '../../../entities/product/product
     ModuleService,
     OssService,
     QiniuService,
+    CosService,
+    LocalStorageService,
     DynamicAttributeService,
     DynamicAttributeValueService,
   ],

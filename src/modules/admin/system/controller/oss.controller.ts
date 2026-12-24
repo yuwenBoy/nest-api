@@ -3,6 +3,7 @@ import {
   Controller,
   Post,
   Query,
+  Req,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -15,7 +16,8 @@ import { OssService } from '../service/oss.service';
 import { AuthGuard } from '../../../common/auth/auth.guard';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
-import { QiniuService } from '../service/qiniu.service';
+import { LocalStorageService } from '../service/local-storage.service';
+import { Request } from 'express';
 import { UserEntity } from '../../../../entities/admin/t_user.entity';
 import { getManager } from 'typeorm';
 import { UserService } from '../service/user.service';
@@ -28,7 +30,7 @@ import { UserService } from '../service/user.service';
 export class OssController {
   constructor(
     private readonly ossService: OssService,
-    private readonly qiniuService: QiniuService,
+    private readonly localStorageService: LocalStorageService,
     private readonly userService:UserService,
   ) {}
 
@@ -38,9 +40,10 @@ export class OssController {
     @UploadedFile() avatar: Express.Multer.File,
     @Body() params: { business: string },
     @CurrentUser() user: UserInfoDto,
+    @Req() req: Request,
   ): Promise<any> {
     // return await this.ossService.updateAvatar([avatar], user);
-      const url = await this.qiniuService.uploadFile(avatar);
+      const url = await this.localStorageService.uploadFile(avatar, req);
       const userEntity = await this.userService.updateUserAvatar(user.id, url);
     return {
       code: 200,
@@ -60,8 +63,8 @@ export class OssController {
 
   @Post('pictures')
   @UseInterceptors(FileInterceptor('file'))
-  async uploadImg(@UploadedFile() file: Express.Multer.File) {
-    const url = await this.qiniuService.uploadFile(file);
+  async uploadImg(@UploadedFile() file: Express.Multer.File, @Req() req: Request) {
+    const url = await this.localStorageService.uploadFile(file, req);
     return {
       code: 200,
       data: url,
@@ -72,7 +75,7 @@ export class OssController {
   // 统一删除图片接口
   @Post('removeImg')
   async deleteImg(@Query('imageUrl') imageUrl: string) {
-    await this.qiniuService.deleteFile(imageUrl);
+    await this.localStorageService.deleteFile(imageUrl);
     return {
       code: 200,
       msg: '删除图片成功',

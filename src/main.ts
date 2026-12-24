@@ -11,7 +11,7 @@ import { XMLMiddleware } from './common/middleware/xml.middleware';
 import { ConfigService } from '@nestjs/config';
 import rateLimit from 'express-rate-limit';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import { join } from 'path';
+import { isAbsolute, resolve } from 'path';
 
 async function bootstrap() {
   const logger: Logger = new Logger('main.ts');
@@ -46,9 +46,16 @@ async function bootstrap() {
   app.useGlobalFilters(new HttpExceptionFilter(new Logger()));
   app.useGlobalInterceptors(new TransformInterceptor());
 
-  app.useStaticAssets(join(__dirname, '..', config.get<string>('admin.file.location')), {
-    prefix: config.get<string>('admin.file.serveRoot'),
+  // 本地图片存储：与服务类共用同一目录和访问前缀
+  const fileLocation = config.get<string>('admin.file.location') || 'upload';
+  const serveRoot = config.get<string>('admin.file.serveRoot') || '/upload';
+  const staticDir = isAbsolute(fileLocation)
+    ? fileLocation
+    : resolve(process.cwd(), fileLocation);
+  app.useStaticAssets(staticDir, {
+    prefix: serveRoot.startsWith('/') ? serveRoot : `/${serveRoot}`,
   });
+  logger.log(`静态图片目录：${staticDir}，访问前缀：${serveRoot}`);
 
   const swagger = new DocumentBuilder()
     .setTitle('jxxqz后台管理系统文档')
