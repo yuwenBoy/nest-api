@@ -182,7 +182,9 @@ export class HomeService {
       const hoursMap = new Map();
       hoursList.forEach((h) => {
         const storeId = h.store_id ?? h.h_store_id;
-        const dayOfWeek = h.day_of_week ?? h.h_day_of_week;
+        const rawDay = Number(h.day_of_week ?? h.h_day_of_week);
+        // 管理端保存时 0 表示周日，统一规范为 7 以便与 currentDay 匹配
+        const dayOfWeek = rawDay === 0 ? 7 : rawDay;
         const startTime = h.start_time ?? h.h_start_time;
         const endTime = h.end_time ?? h.h_end_time;
 
@@ -190,7 +192,7 @@ export class HomeService {
           hoursMap.set(storeId, []);
         }
         hoursMap.get(storeId).push({
-          dayOfWeek: Number(dayOfWeek),
+          dayOfWeek,
           startTime,
           endTime,
         });
@@ -208,7 +210,8 @@ export class HomeService {
         const storeHours = hoursMap.get(store.id) || [];
         const todayHours = storeHours.find((h) => h.dayOfWeek === currentDay);
 
-        let status = '未设置';
+        // 未配置营业时间的门店（如刚审核上线的新门店）默认营业，与详情接口 getTodayStatus 口径保持一致
+        let status = '营业中';
         let nextOpenTime = null;
         let todayHoursStr = null;
 

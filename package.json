@@ -6,7 +6,7 @@
   "private": true,
   "license": "UNLICENSED",
   "scripts": {
-    "prebuild": "rimraf dist",
+    "prebuild": "rimraf dist tsconfig.tsbuildinfo tsconfig.build.tsbuildinfo",
     "build": "tsc && npm run copy-config",
     "copy-config": "xcopy /E /I /Y src\\config\\*.yml dist\\config\\",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
