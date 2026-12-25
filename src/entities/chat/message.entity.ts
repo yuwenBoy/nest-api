@@ -1,4 +1,4 @@
-import { Entity, Column, UpdateDateColumn } from 'typeorm';
+import { Entity, Column } from 'typeorm';
 import { BusinessBaseEntity } from '../common/base.entity';
 import { MessageStatusEnum } from '../../enum/chat_enum';
 import { Transform, TransformFnParams } from 'class-transformer';
@@ -28,6 +28,9 @@ export class MessageEntity extends BusinessBaseEntity{
 
   targetId: number;
 
+  @Column({ name: 'store_id', comment: '目标门店ID', nullable: true })
+  storeId: number; // ✅ 平台发消息时指定的门店ID（可为空）
+
   @Column({ 
     name: 'status', 
     enum: MessageStatusEnum, 
@@ -35,10 +38,11 @@ export class MessageEntity extends BusinessBaseEntity{
   })  
   status: MessageStatusEnum; // ✅ 消息状态
 
-   @Transform((row: TransformFnParams) => {
-      let timestamp: any = new Date(row.value);
-      return formatTime(timestamp / 1000);
-   })
-  @UpdateDateColumn({name: 'read_at',comment:'读取时间'})
+  @Transform((row: TransformFnParams) => {
+    if (!row.value) return null;
+    let timestamp: any = new Date(row.value);
+    return formatTime(timestamp / 1000);
+  })
+  @Column({ type: 'timestamp', name: 'read_at', nullable: true, comment: '读取时间' })
   readAt: Date;
 }

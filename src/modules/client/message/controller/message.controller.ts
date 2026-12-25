@@ -17,11 +17,6 @@ export class ClientMessageController {
   @HttpCode(200)
   @Post('history')
   async getMessageHistory(@Body() body, @Request() req) {
-    console.log('=== 客户端消息历史接口 ===');
-    console.log('当前用户:', req.user);
-    console.log('请求体:', body);
-    console.log('targetUserId:', body.targetUserId, 'page:', body.page);
-    console.log('============================');
     return await this.messageService.getMessageHistory(
       req.user.userId,
       body.targetUserId,

@@ -1,4 +1,4 @@
-import { Controller, Get, Query, UseGuards, Request, Body, Post } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, Request, Body, Post, BadRequestException } from '@nestjs/common';
 import { MessageService } from './message.service';
 import { AuthGuard } from '../../common/auth/auth.guard';
 import { SkipLog } from '../../../common/decorators/skip-log.decorator';
@@ -26,5 +26,28 @@ export class MessageController {
     @Query('page') page: number = 1,
   ) {
     return await this.messageService.getGroupHistory(parseInt(groupId), page);
+  }
+
+  // 获取商家自动回复配置（忙碌/离线/打烊）
+  @Get('autoReplyConfig')
+  async getAutoReplyConfig(@Request() req) {
+    const businessId = req.user && req.user.business_id ? Number(req.user.business_id) : null;
+    if (!businessId) return {};
+    return await this.messageService.getBusinessAutoReplyConfigs(businessId);
+  }
+
+  // 保存商家自动回复配置（忙碌/离线/打烊）
+  @Post('autoReplyConfig')
+  async saveAutoReplyConfig(@Body() body, @Request() req) {
+    const businessId = req.user && req.user.business_id ? Number(req.user.business_id) : null;
+    if (!businessId) {
+      throw new BadRequestException('仅商家账号可配置自动回复');
+    }
+    await this.messageService.saveBusinessAutoReplyConfig(businessId, {
+      busy: body && body.busy,
+      offline: body && body.offline,
+      close: body && body.close,
+    });
+    return { result: true };
   }
 }

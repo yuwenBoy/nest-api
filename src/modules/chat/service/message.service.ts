@@ -1,8 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { MessageEntity } from '../../../entities/chat/message.entity';
+import { MessageAutoReplyEntity } from '../../../entities/chat/message-auto-reply.entity';
 import { UserEntity } from '../../../entities/admin/t_user.entity';
+import { StoreEntity } from '../../../entities/store/store.entity';
 import { MessageStatusEnum } from '../../../enum/chat_enum';
 import { ConfigService } from '@nestjs/config';
 
@@ -12,6 +14,8 @@ export class MessageService {
     private readonly config:ConfigService,  
     @InjectRepository(MessageEntity)
     private messageRepository: Repository<MessageEntity>,
+    @InjectRepository(MessageAutoReplyEntity)
+    private autoReplyRepository: Repository<MessageAutoReplyEntity>,
     private dataSource: DataSource, // ✅ 用于复杂查询
   ) {}
 
@@ -23,12 +27,13 @@ export class MessageService {
   }
 
   /**
-   * 标记消息为已读（根据消息ID列表）
+   * 标记消息为已读（根据消息ID列表，仅允许接收者标记发给自己的消息）
    * @param messageIds 消息ID列表
+   * @param userId 当前操作用户ID（接收者）
    */
-  async markAsReadByMessageIds(messageIds: number[]): Promise<void> {
-    console.log(`🔹 标记消息已读: messageIds=${messageIds}`);
-    await this.messageRepository
+  async markAsReadByMessageIds(messageIds: number[], userId?: number): Promise<void> {
+    if (!messageIds || messageIds.length === 0) return;
+    const qb = this.messageRepository
       .createQueryBuilder()
       .update(MessageEntity)
       .set({ 
@@ -36,8 +41,91 @@ export class MessageService {
         status: MessageStatusEnum.READ
       })
       .where('id IN (:...messageIds)', { messageIds })
-      .andWhere('read_at IS NULL')
-      .execute();
+      .andWhere('read_at IS NULL');
+    if (userId) {
+      qb.andWhere('receiver_id = :userId', { userId });
+    }
+    await qb.execute();
+  }
+
+  /**
+   * 查询自动回复配置：优先商家专属配置，其次全局默认配置
+   * @param businessId 商家ID
+   * @param triggerStatus 触发状态 offline / busy
+   */
+  async getAutoReplyConfig(
+    businessId: number | null,
+    triggerStatus: string,
+  ): Promise<MessageAutoReplyEntity | null> {
+    if (businessId) {
+      const businessConfig = await this.autoReplyRepository.findOne({
+        where: { businessId, triggerStatus, enabled: 1 },
+        order: { sort: 'ASC', id: 'ASC' },
+      });
+      if (businessConfig) return businessConfig;
+    }
+    return await this.autoReplyRepository.findOne({
+      where: { businessId: null as any, triggerStatus, enabled: 1 },
+      order: { sort: 'ASC', id: 'ASC' },
+    });
+  }
+
+  /**
+   * 获取商家自动回复配置（busy / offline / close）
+   */
+  async getBusinessAutoReplyConfigs(
+    businessId: number,
+  ): Promise<{ busy?: string; offline?: string; close?: string }> {
+    const result: { busy?: string; offline?: string; close?: string } = {};
+    const list = await this.autoReplyRepository.find({
+      where: { businessId, enabled: 1 },
+      order: { sort: 'ASC', id: 'ASC' },
+    });
+    for (const item of list) {
+      const key = item.triggerStatus as 'busy' | 'offline' | 'close';
+      if ((key === 'busy' || key === 'offline' || key === 'close') && !result[key]) {
+        result[key] = item.content;
+      }
+    }
+    return result;
+  }
+
+  /**
+   * 保存商家自动回复配置（仅更新传入的触发类型）
+   */
+  async saveBusinessAutoReplyConfig(
+    businessId: number,
+    payload: { busy?: string; offline?: string; close?: string },
+  ): Promise<void> {
+    const allowed: Array<'busy' | 'offline' | 'close'> = ['busy', 'offline', 'close'];
+    for (const triggerStatus of allowed) {
+      const raw = payload ? payload[triggerStatus] : undefined;
+      if (typeof raw !== 'string') continue;
+      const content = raw.trim();
+      if (!content) continue;
+      if (content.length > 500) {
+        throw new BadRequestException('自动回复内容不能超过500个字符');
+      }
+      const existing = await this.autoReplyRepository.findOne({
+        where: { businessId, triggerStatus },
+        order: { id: 'ASC' },
+      });
+      if (existing) {
+        await this.autoReplyRepository.update(existing.id, { content, enabled: 1 });
+      } else {
+        await this.autoReplyRepository.save(
+          this.autoReplyRepository.create({
+            businessId,
+            storeId: null as any,
+            triggerStatus,
+            content,
+            cooldownSeconds: 300,
+            enabled: 1,
+            sort: 0,
+          }),
+        );
+      }
+    }
   }
 
   /**
@@ -102,6 +190,16 @@ export class MessageService {
 
     const userMap = new Map(users.map((u) => [u.id, u]));
 
+    // 查询消息指定的门店名称（平台发给商家的门店标签）
+    const storeIds = [...new Set(messages.filter((m) => m.storeId).map((m) => Number(m.storeId)))];
+    const stores = storeIds.length > 0
+      ? await this.dataSource.getRepository(StoreEntity).find({
+          where: { id: In(storeIds) },
+          select: ['id', 'storeName'],
+        })
+      : [];
+    const storeMap = new Map(stores.map((s) => [Number(s.id), s.storeName]));
+
     // 5. 组合结果
     const result = messages
       .map((msg) => {
@@ -127,6 +225,8 @@ export class MessageService {
           senderUsername,
           senderCname: sender?.cname,
           senderAvatar: sender?.avatar || '',
+          storeId: msg.storeId || null,
+          storeName: msg.storeId ? (storeMap.get(Number(msg.storeId)) || '') : '',
           isRead: msg.readAt !== null && msg.readAt !== undefined,
         };
       })
@@ -271,18 +371,12 @@ export class MessageService {
    * @returns 未读消息列表
    */
   async getUnreadMessages(userId: number, senderId: number): Promise<MessageEntity[]> {
-    console.log(`🔹 getUnreadMessages - 查询未读消息: receiverId=${userId}, senderId=${senderId}`);
-    const messages = await this.messageRepository.find({
+    return await this.messageRepository.find({
       where: {
         receiverId: userId,
         senderId: senderId,
         readAt: null,
       },
     });
-    console.log(`🔹 getUnreadMessages - 找到 ${messages.length} 条未读消息`);
-    messages.forEach((msg, idx) => {
-      console.log(`   消息${idx}: id=${msg.id}, senderId=${msg.senderId}, receiverId=${msg.receiverId}, content=${msg.content.substring(0, 20)}...`);
-    });
-    return messages;
   }
 }

@@ -370,7 +370,7 @@ export class UserService {
         -- 判断是否我发的：1=我发的，0=对方发的
         CASE WHEN sender_id = ${currentUserId} THEN 1 ELSE 0 END AS is_from_me,
         CASE WHEN sender_id = ${currentUserId} THEN receiver_id ELSE sender_id END AS partner_id,
-        CASE WHEN sender_id != ${currentUserId}  AND read_at IS NULL  AND status in (0,1) THEN 1 ELSE 0 END AS is_unread
+        CASE WHEN sender_id != ${currentUserId}  AND read_at IS NULL  AND status <> 4 THEN 1 ELSE 0 END AS is_unread
     FROM message
     WHERE sender_id = ${currentUserId} OR receiver_id = ${currentUserId}
 ),
@@ -402,6 +402,9 @@ SELECT
     r.name AS role_name,
     a.avatar,
     a.user_type,
+    a.online_status,
+    a.business_id,
+    b.title AS business_title,
     c.id AS storeId,
     c.store_name,
     last_msg.content AS last_message,
@@ -415,7 +418,12 @@ FROM t_user a
 LEFT JOIN t_user_role ur ON a.id = ur.user_id
 LEFT JOIN t_role r ON ur.role_id = r.id
 LEFT JOIN business b ON a.business_id = b.id
-LEFT JOIN store c ON c.business_id = b.id
+LEFT JOIN store c ON c.id = (
+    -- 一个商家可能有多个门店，只取默认门店（其次在线门店、最小ID），避免同一商家重复出现在联系人列表
+    SELECT s2.id FROM store s2 WHERE s2.business_id = b.id
+    ORDER BY s2.is_default DESC, s2.online DESC, s2.id ASC
+    LIMIT 1
+)
 LEFT JOIN last_msg ON a.id = last_msg.partner_id AND last_msg.rn = 1
 LEFT JOIN unread_stats ON a.id = unread_stats.partner_id
 ${whereCondition}
@@ -435,9 +443,44 @@ ORDER BY unread_stats.unread_count DESC, last_msg.created_at DESC`;
     console.log('================');
     let imageBaseUrl = this.config.get('admin.file.domain') + '/';
 
+    // 为商家联系人附带其名下全部门店，供平台端发送消息时选择目标门店
+    const businessIds = [
+      ...new Set(
+        result
+          .filter((item) => item.user_type == 2 && item.business_id)
+          .map((item) => Number(item.business_id)),
+      ),
+    ];
+    const storesByBusiness = new Map<number, any[]>();
+    if (businessIds.length > 0) {
+      const placeholders = businessIds.map(() => '?').join(',');
+      const storeRows = await this.userRepository.query(
+        `SELECT id, business_id, store_name, is_default FROM store
+         WHERE business_id IN (${placeholders})
+         ORDER BY is_default DESC, online DESC, id ASC`,
+        businessIds,
+      );
+      storeRows.forEach((s) => {
+        const bid = Number(s.business_id);
+        if (!storesByBusiness.has(bid)) storesByBusiness.set(bid, []);
+        storesByBusiness.get(bid).push({
+          id: s.id,
+          storeName: s.store_name,
+          isDefault: !!s.is_default,
+        });
+      });
+    }
+
     result.forEach((item) => {
       if (item.user_type == 2) {
-        item.name = item.store_name;
+        const stores = storesByBusiness.get(Number(item.business_id)) || [];
+        item.stores = stores;
+        // 多门店商家使用商家名称展示，单门店保持显示门店名称
+        if (stores.length > 1 && item.business_title) {
+          item.name = item.business_title;
+        } else if (item.store_name) {
+          item.name = item.store_name;
+        }
       }
       // 标记是否需回复
       item.needReply = item.need_reply_count > 0 || item.last_msg_from_me === 0;

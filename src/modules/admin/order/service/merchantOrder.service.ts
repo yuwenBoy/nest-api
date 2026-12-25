@@ -3,6 +3,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OrderEntity, OrderStatus } from '../../../../entities/business/order.entity';
 import { OrderItemEntity } from '../../../../entities/business/order_item.entity';
+import { StoreEntity } from '../../../../entities/store/store.entity';
+import { UserEntity } from '../../../../entities/admin/t_user.entity';
 import { ChatGateway } from '../../../../gateway/chat.gateway';
 
 @Injectable()
@@ -267,6 +269,32 @@ export class MerchantOrderService {
         statusText: '订单已送达',
         timestamp: new Date(),
       });
+
+    // 推送给商家：订单送达提醒（store -> business_id -> t_user）
+    try {
+      const store = await this.orderRepo.manager.getRepository(StoreEntity).findOne({
+        where: { id: order.storeId },
+        select: ['business_id'],
+      });
+      if (store && store.business_id) {
+        const merchantUser = await this.orderRepo.manager
+          .getRepository(UserEntity)
+          .findOne({ where: { business_id: store.business_id }, select: ['id'] });
+        if (merchantUser) {
+          this.chatGateway.server
+            .to(`user_${merchantUser.id}`)
+            .emit('order_delivered', {
+              orderId,
+              orderNo: order.orderNo,
+              status: OrderStatus.YIWANCHENG,
+              statusText: '订单已送达',
+              timestamp: new Date(),
+            });
+        }
+      }
+    } catch (error) {
+      // 推送失败不影响主流程
+    }
 
     return { success: true, message: '订单已完成' };
   }

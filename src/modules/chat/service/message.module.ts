@@ -3,12 +3,13 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ChatGateway } from '../../../gateway/chat.gateway';
 import { MessageService } from './message.service';
 import { MessageEntity } from '../../../entities/chat/message.entity';
+import { MessageAutoReplyEntity } from '../../../entities/chat/message-auto-reply.entity';
 import { MessageController } from './message.controller';
 
 @Module({
   imports: [
     // 注册 TypeORM 实体
-    TypeOrmModule.forFeature([MessageEntity]),
+    TypeOrmModule.forFeature([MessageEntity, MessageAutoReplyEntity]),
   ],
   controllers: [
     // 注册 RESTful 控制器

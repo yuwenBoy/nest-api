@@ -478,15 +478,13 @@ export class UserOrderService {
       cancelTime: new Date(),
     });
 
-    // 通知商家（如果商家在线）
-    this.chatGateway.server
-      .to(`user_${order.storeId}`) // 假设商家有对应的用户ID
-      .emit('order_canceled_by_user', {
-        orderId,
-        orderNo: order.orderNo,
-        cancelReason: cancelReason || '用户主动取消',
-        timestamp: new Date(),
-      });
+    // 通知商家（room 按商家用户ID：store -> business_id -> t_user）
+    await this.emitToMerchant(order.storeId, 'order_canceled_by_user', {
+      orderId,
+      orderNo: order.orderNo,
+      cancelReason: cancelReason || '用户主动取消',
+      timestamp: new Date(),
+    });
 
     return { success: true, message: '订单已取消' };
   }
@@ -512,17 +510,44 @@ export class UserOrderService {
       deliveryEndTime: new Date(),
     });
 
-    // 通知商家
-    this.chatGateway.server
-      .to(`user_${order.storeId}`)
-      .emit('order_completed', {
-        orderId,
-        orderNo: order.orderNo,
-        status: OrderStatus.YIWANCHENG,
-        timestamp: new Date(),
-      });
+    // 通知商家（room 按商家用户ID：store -> business_id -> t_user）
+    await this.emitToMerchant(order.storeId, 'order_completed', {
+      orderId,
+      orderNo: order.orderNo,
+      status: OrderStatus.YIWANCHENG,
+      timestamp: new Date(),
+    });
+    // 用户确认收货即订单送达，推送商家端订单送达提醒
+    await this.emitToMerchant(order.storeId, 'order_delivered', {
+      orderId,
+      orderNo: order.orderNo,
+      status: OrderStatus.YIWANCHENG,
+      statusText: '订单已送达',
+      timestamp: new Date(),
+    });
 
     return { success: true, message: '确认收货成功' };
+  }
+
+  /**
+   * 向商家用户房间推送事件（store -> business_id -> t_user，与新订单推送口径一致）
+   */
+  private async emitToMerchant(storeId: number, event: string, payload: any) {
+    try {
+      const store = await this.storeRepo.findOne({
+        where: { id: storeId },
+        select: ['business_id'],
+      });
+      if (!store || !store.business_id) return;
+      const merchantUser = await this.connection
+        .getRepository(UserEntity)
+        .findOne({ where: { business_id: store.business_id }, select: ['id'] });
+      if (merchantUser) {
+        this.chatGateway.server.to(`user_${merchantUser.id}`).emit(event, payload);
+      }
+    } catch (error) {
+      // 推送失败不影响主流程
+    }
   }
 
   /**
