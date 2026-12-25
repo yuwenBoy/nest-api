@@ -321,14 +321,30 @@ export class HoursService {
 
   // 7. 营业中（ONLINE=3），检查时间
   if (store.status === StoreStatusEnum.ONLINE) {
+    // 未配置任何营业时间（如刚上线的新门店）：默认按营业中处理，
+    // 与 H5 门店列表 / 门店详情接口的口径保持一致
+    if (!businessHours || businessHours.length === 0) {
+      return {
+        status: 'open',
+        statusIndex: 3,
+        remark: '营业中',
+        color: '#07C160',
+        bgColor: '#E6F7ED',
+        detailContent: "<font><em style='font-weight: 500;font-style:normal'>暂未设置营业时间，默认营业中，客户可以下单</em><br/></font>",
+        canOperate: true, // 可以关店/下线
+      };
+    }
+
     const now = new Date();
     const currentDay = now.getDay();
     const currentTime = now.getHours() * 60 + now.getMinutes();
 
-    const todayHours = businessHours.find((h) => h.dayOfWeek === currentDay);
+    const todayHoursList = businessHours.filter(
+      (h) => Number(h.dayOfWeek) === currentDay,
+    );
 
     // 今天没有设置营业时间
-    if (!todayHours) {
+    if (!todayHoursList.length) {
       return {
         status: 'rest',
         statusIndex: 3,
@@ -340,13 +356,19 @@ export class HoursService {
       };
     }
 
-    // 检查是否在营业时间内
-    const [startH, startM] = todayHours.startTime.split(':').map(Number);
-    const [endH, endM] = todayHours.endTime.split(':').map(Number);
-    const startMinutes = startH * 60 + startM;
-    const endMinutes = endH * 60 + endM;
-
-    const isInTime = currentTime >= startMinutes && currentTime <= endMinutes;
+    // 检查是否在营业时间内（当天可能配置多个时间段，任一命中即营业中；兼容跨天时间段）
+    const isInTime = todayHoursList.some((todayHours) => {
+      const [startH, startM] = String(todayHours.startTime)
+        .split(':')
+        .map(Number);
+      const [endH, endM] = String(todayHours.endTime).split(':').map(Number);
+      const startMinutes = startH * 60 + startM;
+      const endMinutes = endH * 60 + endM;
+      if (endMinutes < startMinutes) {
+        return currentTime >= startMinutes || currentTime <= endMinutes;
+      }
+      return currentTime >= startMinutes && currentTime <= endMinutes;
+    });
 
     if (isInTime) {
       return {

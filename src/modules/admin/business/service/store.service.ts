@@ -156,15 +156,27 @@ export class StoreService {
     return store;
   }
 
-  private normalizeImageList(value: any, label: string): string {
+  private splitPhotoList(value: any): string[] {
+    return String(value || '')
+      .split(',')
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  private normalizeImageList(value: any, label: string, maxCount?: number): string {
     const list: any[] = Array.isArray(value)
       ? value
       : String(value ?? '').split(',');
-    const text = list
-      .map((item) => String(item || '').trim())
-      .filter(Boolean)
-      .join(',');
-    if (text.length > 250) {
+    const unique = Array.from(
+      new Set(
+        list.map((item) => String(item || '').trim()).filter(Boolean),
+      ),
+    );
+    if (maxCount && unique.length > maxCount) {
+      throw new BadRequestException(`${label}最多上传${maxCount}张`);
+    }
+    const text = unique.join(',');
+    if (text.length > 1000) {
       throw new BadRequestException(`${label}图片数量或地址过长，请减少上传数量`);
     }
     return text;
@@ -244,11 +256,23 @@ export class StoreService {
     );
     fields.doorPhoto = this.normalizeImageList(
       source.doorPhoto !== undefined ? source.doorPhoto : fallback?.doorPhoto || '',
-      '门脸图',
+      '门面照片',
+      4,
     );
     fields.envPhoto = this.normalizeImageList(
       source.envPhoto !== undefined ? source.envPhoto : fallback?.envPhoto || '',
-      '环境图',
+      '大堂照片',
+      4,
+    );
+    fields.kitchenPhoto = this.normalizeImageList(
+      source.kitchenPhoto !== undefined ? source.kitchenPhoto : fallback?.kitchenPhoto || '',
+      '后厨照片',
+      4,
+    );
+    fields.otherPhoto = this.normalizeImageList(
+      source.otherPhoto !== undefined ? source.otherPhoto : fallback?.otherPhoto || '',
+      '其他照片',
+      4,
     );
     const remark = String(
       source.remark !== undefined ? source.remark : fallback?.remark || '',
@@ -282,6 +306,8 @@ export class StoreService {
         avatarUrl: store.avatarImg,
         doorPhoto: store.doorPhoto,
         envPhoto: store.envPhoto,
+        kitchenPhoto: store.kitchenPhoto,
+        otherPhoto: store.otherPhoto,
         remark: store.remark,
         notice: store.notice,
       },
@@ -630,6 +656,8 @@ export class StoreService {
         // businessType: store.businessType,
         doorPhoto: store.doorPhoto,
         envPhoto: store.envPhoto,
+        kitchenPhoto: store.kitchenPhoto,
+        otherPhoto: store.otherPhoto,
         district_code: store.district_code,
         detail_address: store.detail_address,
         latitude: store.latitude,
@@ -644,6 +672,8 @@ export class StoreService {
         // businessType: dto.businessType,
         doorPhoto: dto.doorPhoto,
         envPhoto: dto.envPhoto,
+        kitchenPhoto: dto.kitchenPhoto,
+        otherPhoto: dto.otherPhoto,
         district_code: dto.districtCode,
         detail_address: dto.detailAddress,
         latitude: dto.latitude,
@@ -724,15 +754,19 @@ export class StoreService {
       where: { targetType: AuditTargetType.STORE_MODIFY, targetId: Number(storeId) },
       order: { createdAt: 'DESC' },
     });
-      // 环境照片列表（uploadPhotos 写入 envPhoto，逗号分隔存储）
-      const photos = (store.envPhoto || '')
-        .split(',')
-        .map((t) => t && t.trim())
-        .filter(Boolean);
+      // 分类相册：门面 / 大堂 / 后厨 / 其他
+      const album = {
+        door: this.splitPhotoList(store.doorPhoto),
+        hall: this.splitPhotoList(store.envPhoto),
+        kitchen: this.splitPhotoList(store.kitchenPhoto),
+        other: this.splitPhotoList(store.otherPhoto),
+      };
+      const photos = album.hall;
       return {
         ...(auditLog || {}),
         store,
         photos,
+        album,
         notice: store.notice || '',
         intro: store.remark || '',
       };
@@ -777,40 +811,75 @@ export class StoreService {
   }
 
   /**
-   * 上传门店照片（追加到环境照片 envPhoto，逗号分隔存储）
+   * 门店相册照片保存
+   * - 传入 category（door/hall/kitchen/other）时，整体覆盖该分类照片（最多4张，空数组表示清空）
+   * - 未传 category 时兼容旧逻辑：追加到大堂照片（envPhoto）
    */
   async uploadPhotos(dto: any, userInfo?: UserInfoDto): Promise<any> {
     const store = await this.findOwnedStore(dto.storeId, userInfo);
     const rawPhotos: any[] = Array.isArray(dto.photos)
       ? dto.photos
       : String(dto.photos || '').split(',');
-    const photos = rawPhotos
-      .map((t) => String(t || '').trim())
-      .filter(Boolean);
+    const photos = Array.from(
+      new Set(rawPhotos.map((t) => String(t || '').trim()).filter(Boolean)),
+    );
+    const category = String(dto.category || '').trim();
+    const categoryMap: Record<
+      string,
+      { field: 'doorPhoto' | 'envPhoto' | 'kitchenPhoto' | 'otherPhoto'; label: string }
+    > = {
+      door: { field: 'doorPhoto', label: '门面照片' },
+      hall: { field: 'envPhoto', label: '大堂照片' },
+      kitchen: { field: 'kitchenPhoto', label: '后厨照片' },
+      other: { field: 'otherPhoto', label: '其他照片' },
+    };
+    const buildAlbum = () => ({
+      door: this.splitPhotoList(store.doorPhoto),
+      hall: this.splitPhotoList(store.envPhoto),
+      kitchen: this.splitPhotoList(store.kitchenPhoto),
+      other: this.splitPhotoList(store.otherPhoto),
+    });
+
+    if (category) {
+      const conf = categoryMap[category];
+      if (!conf) {
+        throw new BadRequestException('不支持的相册分类');
+      }
+      if (photos.length > 4) {
+        throw new BadRequestException(`${conf.label}最多上传4张`);
+      }
+      const text = this.normalizeImageList(photos, conf.label, 4);
+      store[conf.field] = text;
+      store.updatedAt = new Date();
+      await this.storeRepository.save(store);
+      return {
+        message: text ? '照片保存成功' : '照片已清空',
+        photos,
+        album: buildAlbum(),
+      };
+    }
+
     if (!photos.length) {
       throw new BadRequestException('请选择要上传的照片');
     }
-    const exists = (store.envPhoto || '')
-      .split(',')
-      .map((t) => t && t.trim())
-      .filter(Boolean);
+    const exists = this.splitPhotoList(store.envPhoto);
     for (const photo of photos) {
       if (!exists.includes(photo)) {
         exists.push(photo);
       }
     }
-    const nextEnvPhoto = exists.join(',');
-    if (nextEnvPhoto.length > 250) {
+    if (exists.length > 4) {
       throw new BadRequestException(
-        '门店照片存储空间有限，本次追加后超出长度限制，请减少单次上传数量',
+        '大堂照片最多上传4张，请先删除多余照片后再上传',
       );
     }
-    store.envPhoto = nextEnvPhoto;
+    store.envPhoto = this.normalizeImageList(exists, '大堂照片', 4);
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
     return {
       message: '照片上传成功',
       photos: exists,
+      album: buildAlbum(),
     };
   }
 

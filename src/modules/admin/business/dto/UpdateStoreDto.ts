@@ -105,6 +105,14 @@ export class UpdateStoreDTO {
   @IsNotEmpty({ message: '店内环境图片不能为空' })
   envPhoto: string;
 
+  @IsString()
+  @IsOptional()
+  kitchenPhoto?: string;
+
+  @IsString()
+  @IsOptional()
+  otherPhoto?: string;
+
   // 资质信息（嵌套校验必须加@Type）
   @IsObject()
   @ValidateNested()

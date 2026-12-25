@@ -386,8 +386,18 @@ export class AuditLogService {
                   log.afterData.store.detail_address || store.detail_address;
                 store.district_code =
                   log.afterData.store.district_code || store.district_code;
-                store.envPhoto = log.afterData.store.envPhoto || store.envPhoto;
-                store.doorPhoto = log.afterData.store.doorPhoto || store.doorPhoto;
+                if (log.afterData.store.envPhoto !== undefined) {
+                  store.envPhoto = log.afterData.store.envPhoto;
+                }
+                if (log.afterData.store.doorPhoto !== undefined) {
+                  store.doorPhoto = log.afterData.store.doorPhoto;
+                }
+                if (log.afterData.store.kitchenPhoto !== undefined) {
+                  store.kitchenPhoto = log.afterData.store.kitchenPhoto;
+                }
+                if (log.afterData.store.otherPhoto !== undefined) {
+                  store.otherPhoto = log.afterData.store.otherPhoto;
+                }
                 store.latitude = log.afterData.store.latitude || store.latitude;
                 store.longitude = log.afterData.store.longitude || store.longitude;
               }
@@ -484,6 +494,8 @@ export class AuditLogService {
         }
         if (patch.doorPhoto !== undefined) store.doorPhoto = patch.doorPhoto;
         if (patch.envPhoto !== undefined) store.envPhoto = patch.envPhoto;
+        if (patch.kitchenPhoto !== undefined) store.kitchenPhoto = patch.kitchenPhoto;
+        if (patch.otherPhoto !== undefined) store.otherPhoto = patch.otherPhoto;
         if (patch.remark !== undefined) store.remark = patch.remark;
         if (patch.notice !== undefined) store.notice = patch.notice;
         if (patch.latitude !== undefined) store.latitude = patch.latitude;

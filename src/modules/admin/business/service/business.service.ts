@@ -404,6 +404,8 @@ export class BusinessService {
             contactInfo: savedMerchant.contactPhone,
             doorPhoto: '',
             envPhoto: '',
+            kitchenPhoto: '',
+            otherPhoto: '',
             remark: dto.description || '',
             notice: '',
             avatarImg: String(savedMerchant.logoUrl || ''),

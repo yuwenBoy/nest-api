@@ -636,6 +636,18 @@ export class HomeService {
               .map((s) => s.trim())
               .filter(Boolean)
           : [],
+        kitchenPhotos: store.kitchenPhoto
+          ? String(store.kitchenPhoto)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
+        otherPhotos: store.otherPhoto
+          ? String(store.otherPhoto)
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [],
         latitude: store.latitude || '',
         longitude: store.longitude || '',
         status: store.status,
@@ -864,6 +876,24 @@ export class HomeService {
         type: 'regular',
         businessHours: [{ startTime, endTime }],
       };
+    }
+
+    // 今天没有常规营业时间：需区分「已配置其他星期但今天休息」与「完全未配置营业时间」
+    if (!regularHours || regularHours.length === 0) {
+      const totalHours = await this.dataSource
+        .createQueryBuilder()
+        .select('h')
+        .from('store_hours', 'h')
+        .where('h.store_id = :storeId', { storeId })
+        .getCount();
+      if (totalHours > 0) {
+        return {
+          isOpen: false,
+          status: '今日休息',
+          type: 'regular',
+          businessHours: null,
+        };
+      }
     }
 
     // 4. 没有设置任何营业时间

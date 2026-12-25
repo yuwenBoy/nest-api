@@ -23,11 +23,17 @@ export class StoreEntity extends BusinessBaseEntity {
     @Column({type:'varchar', name: 'store_name',comment:'门店名称'})
     storeName: string;  
 
-    @Column({type:'varchar', name: 'door_photo',comment:'门脸图'})
+    @Column({type:'varchar', length: 1000, name: 'door_photo',comment:'门面照片（逗号分隔）'})
     doorPhoto: string;  
 
-    @Column({type:'varchar', name: 'env_photo',comment:'环境图'})
-    envPhoto: string;  
+    @Column({type:'varchar', length: 1000, name: 'env_photo',comment:'大堂照片（逗号分隔）'})
+    envPhoto: string;
+
+    @Column({type:'varchar', length: 1000, nullable: true, name: 'kitchen_photo',comment:'后厨照片（逗号分隔）'})
+    kitchenPhoto: string;
+
+    @Column({type:'varchar', length: 1000, nullable: true, name: 'other_photo',comment:'其他照片（逗号分隔）'})
+    otherPhoto: string;
 
     @OneToMany(() => EmployeeEntity, employee => employee.store)
     employees: EmployeeEntity[];
