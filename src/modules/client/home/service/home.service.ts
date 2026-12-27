@@ -26,6 +26,10 @@ import {
 import { PageListVo } from '../../../common/page/pageList';
 import { In, MoreThan, Repository } from 'typeorm';
 import { DataSource } from 'typeorm';
+import { calculateDistance, isPointInArea } from '../../../../utils/delivery-area';
+import { resolveStoreOpenStatus } from '../../../../utils/business-hours';
+import { getStoreSetupIssues } from '../../../../utils/store-setup';
+import { buildAddressText, geocodeAddress } from '../../../../utils/geocode';
 
 @Injectable()
 export class HomeService {
@@ -113,6 +117,19 @@ export class HomeService {
       qb.andWhere('store.status IN (:...visibleStatus)', {
         visibleStatus: [StoreStatusEnum.ONLINE, StoreStatusEnum.PAUSE],
       });
+
+      // 配置完整度门槛：基础信息 + 营业时间 + 配送区域 + 在售商品缺一不可，
+      // 与商家端上线校验共用 utils/store-setup 口径，避免配置不完整的门店出现在顾客端
+      qb.andWhere(
+        "CHAR_LENGTH(TRIM(store.store_name)) > 0 AND CHAR_LENGTH(TRIM(store.detail_address)) > 0 AND CHAR_LENGTH(TRIM(store.contact_info)) > 0 AND store.latitude IS NOT NULL AND store.longitude IS NOT NULL AND store.latitude <> 0 AND store.longitude <> 0",
+      )
+        .andWhere('EXISTS (SELECT 1 FROM store_hours sh WHERE sh.store_id = store.id)')
+        .andWhere(
+          'EXISTS (SELECT 1 FROM store_deliveryarea sa WHERE sa.store_id = store.id AND sa.status = 1)',
+        )
+        .andWhere(
+          'EXISTS (SELECT 1 FROM product p WHERE p.store_id = store.id AND p.is_active = 1)',
+        );
 
       const [stores, count] = await qb.getManyAndCount();
 
@@ -210,8 +227,8 @@ export class HomeService {
         const storeHours = hoursMap.get(store.id) || [];
         const todayHours = storeHours.find((h) => h.dayOfWeek === currentDay);
 
-        // 未配置营业时间的门店（如刚审核上线的新门店）默认营业，与详情接口 getTodayStatus 口径保持一致
-        let status = '营业中';
+        // 未配置营业时间的门店不可下单，与详情接口 getTodayStatus / 下单校验口径保持一致
+        let status = '未设置营业时间';
         let nextOpenTime = null;
         let todayHoursStr = null;
 
@@ -258,7 +275,7 @@ export class HomeService {
         let distance = 0;
         let distanceText = '未知距离';
         if (userLat && userLng && store.latitude && store.longitude) {
-          distance = this.calculateDistance(
+          distance = calculateDistance(
             userLat,
             userLng,
             store.latitude,
@@ -285,6 +302,7 @@ export class HomeService {
         return {
           ...store,
           business_status: status,
+          is_open: status === '营业中' && Number(store.status) === StoreStatusEnum.ONLINE,
           next_open_time: nextOpenTime,
           today_hours: todayHoursStr,
           dayWeek: currentDay,
@@ -357,26 +375,6 @@ export class HomeService {
     return ids;
   }
 
-  private calculateDistance(
-    lat1: number,
-    lng1: number,
-    lat2: any,
-    lng2: any,
-  ): number {
-    const rad = (d: number) => (d * Math.PI) / 180;
-    const R = 6371; // 地球半径 km
-    const dLat = rad(lat2 - lat1);
-    const dLng = rad(lng2 - lng1);
-    const a =
-      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-      Math.cos(rad(lat1)) *
-        Math.cos(rad(lat2)) *
-        Math.sin(dLng / 2) *
-        Math.sin(dLng / 2);
-    const s = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    return s * R * 1000; // 返回 米
-  }
-
   private timeToMinutes(timeStr: string): number {
     if (!timeStr) return 0;
     const [hours, minutes] = timeStr.split(':').map(Number);
@@ -414,6 +412,12 @@ export class HomeService {
       },
     });
     if (!store) throw new BadRequestException('门店不存在或已下线');
+
+    // 门店配置不完整时，顾客端不展示（与门店列表口径一致，防止直接通过链接绕过）
+    const setupIssues = await getStoreSetupIssues(this.dataSource, Number(storeId));
+    if (setupIssues.length > 0) {
+      throw new BadRequestException('门店配置中，暂未对外营业');
+    }
 
     // 2. 查询分组
     const groups = await this.productGroupRepo.find({
@@ -662,7 +666,7 @@ export class HomeService {
                   `${String(h.startTime).slice(0, 5)}-${String(h.endTime).slice(0, 5)}`,
               )
               .join(',')
-          : '09:00-22:00',
+          : null,
         business_hours_weekly: weeklyHoursSummary.weekly,
         business_hours_text: weeklyHoursSummary.text,
         business_status: isPaused ? '休息中' : todayStatus.status,
@@ -687,7 +691,54 @@ export class HomeService {
    * @param userLng 用户经度
    * @param userLat 用户纬度
    */
-  async checkDeliveryArea(storeId: number, userLng: number, userLat: number): Promise<any> {
+  async checkDeliveryArea(
+    storeId: number,
+    userLng?: number,
+    userLat?: number,
+    addressId?: number,
+  ): Promise<any> {
+    // 0. 未直接给出坐标时，按收货地址ID解析坐标（历史地址缺坐标时自动地理编码并回写）
+    if ((!userLng || !userLat) && addressId) {
+      const rows = await this.dataSource.query(
+        'SELECT id, province, city, area, detail_address, latitude, longitude FROM user_address WHERE id = ? AND deleted_at IS NULL',
+        [addressId],
+      );
+      const addr = rows && rows[0];
+      if (addr) {
+        userLng = Number(addr.longitude);
+        userLat = Number(addr.latitude);
+        if (!userLng || !userLat) {
+          const coords = await geocodeAddress(
+            buildAddressText({
+              province: addr.province,
+              city: addr.city,
+              area: addr.area,
+              detailAddress: addr.detail_address,
+            }),
+            addr.city,
+          );
+          if (coords) {
+            userLng = coords.lng;
+            userLat = coords.lat;
+            await this.dataSource.query(
+              'UPDATE user_address SET latitude = ?, longitude = ? WHERE id = ?',
+              [coords.lat, coords.lng, addr.id],
+            );
+          }
+        }
+      }
+    }
+
+    if (!userLng || !userLat) {
+      return {
+        canDeliver: false,
+        reason: '收货地址缺少定位坐标，请在编辑地址时补充位置',
+        deliveryFee: 0,
+        minOrderAmount: 0,
+        estimatedTime: 0,
+      };
+    }
+
     // 1. 查询门店的启用中的配送区域
     const areas = await this.deliveryAreaRepo.find({
       where: { storeId, status: 1 },
@@ -706,7 +757,7 @@ export class HomeService {
 
     // 2. 检查用户地址是否在任一配送区域内
     for (const area of areas) {
-      const inArea = this.isPointInArea(userLng, userLat, area);
+      const inArea = isPointInArea(userLng, userLat, area);
       if (inArea.inShape) {
         return {
           canDeliver: true,
@@ -729,181 +780,11 @@ export class HomeService {
   }
 
   /**
-   * 检查点是否在配送区域内
-   */
-  private isPointInArea(lng: number, lat: number, area: StoreDeliveryAreaEntity): { inShape: boolean; distance: number } {
-    if (area.shape === 1) {
-      // 圆形区域
-      if (area.centerLng && area.centerLat && area.radius) {
-        const distance = this.calculateDistance(
-          lat,
-          lng,
-          area.centerLat,
-          area.centerLng,
-        );
-        return {
-          inShape: distance <= area.radius,
-          distance,
-        };
-      }
-      return { inShape: false, distance: 0 };
-    } else if (area.shape === 2) {
-      // 多边形区域
-      if (area.polygonPath) {
-        let polygonPath: number[][];
-        try {
-          polygonPath =
-            typeof area.polygonPath === 'string'
-              ? JSON.parse(area.polygonPath)
-              : area.polygonPath;
-        } catch {
-          return { inShape: false, distance: 0 };
-        }
-        const inPolygon = this.isPointInPolygon(lng, lat, polygonPath);
-        return { inShape: inPolygon, distance: 0 };
-      }
-      return { inShape: false, distance: 0 };
-    }
-    return { inShape: false, distance: 0 };
-  }
-
-  /**
-   * 判断点是否在多边形内（射线法）
-   */
-  private isPointInPolygon(lng: number, lat: number, polygon: number[][]): boolean {
-    if (!polygon || polygon.length < 3) return false;
-    let inside = false;
-    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-      const xi = polygon[i][0], yi = polygon[i][1];
-      const xj = polygon[j][0], yj = polygon[j][1];
-      const intersect =
-        yi > lat !== yj > lat &&
-        lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi;
-      if (intersect) inside = !inside;
-    }
-    return inside;
-  }
-
-  /**
    * 获取今日营业时间状态
    * @param storeId 门店ID
    */
   async getTodayStatus(storeId: number): Promise<any> {
-    const today = new Date();
-    const dateStr = this.formatDate(today);
-
-    // 1. 查询今日是否有特殊营业时间
-    const specialHours = await this.specialHoursRepo.findOne({
-      where: {
-        storeId,
-        specialDate: dateStr,
-      },
-    });
-
-    // 2. 如果有特殊营业时间，优先使用
-    if (specialHours) {
-      if (specialHours.type === 1) {
-        // 全天休息
-        return {
-          isOpen: false,
-          status: '今日休息',
-          type: 'special',
-          businessHours: null,
-          specialHours: specialHours.businessHours
-            ? JSON.parse(specialHours.businessHours)
-            : null,
-        };
-      } else if (specialHours.type === 2) {
-        // 特殊营业时段
-        let businessHours = [];
-        if (specialHours.businessHours) {
-          try {
-            businessHours =
-              typeof specialHours.businessHours === 'string'
-                ? JSON.parse(specialHours.businessHours)
-                : specialHours.businessHours;
-          } catch {
-            businessHours = [];
-          }
-        }
-        const nowMinutes = today.getHours() * 60 + today.getMinutes();
-        const isOpenNow = businessHours.some(
-          (h) =>
-            nowMinutes >= this.timeToMinutes(h.startTime) &&
-            nowMinutes <= this.timeToMinutes(h.endTime),
-        );
-        return {
-          isOpen: isOpenNow,
-          status: isOpenNow ? '营业中' : '休息中',
-          type: 'special',
-          businessHours,
-        };
-      }
-    }
-
-    // 3. 没有特殊营业时间，查询常规营业时间
-    const jsDay = today.getDay();
-    const dayOfWeek = jsDay === 0 ? 7 : jsDay;
-
-    const regularHours = await this.dataSource
-      .createQueryBuilder()
-      .select('h')
-      .from('store_hours', 'h')
-      .where('h.store_id = :storeId', { storeId })
-      .andWhere('h.day_of_week IN (:...days)', {
-        days: dayOfWeek === 7 ? [0, 7] : [dayOfWeek],
-      })
-      .getRawMany();
-
-    if (regularHours && regularHours.length > 0) {
-      const h = regularHours[0];
-      const startTime = h.start_time ?? h.h_start_time;
-      const endTime = h.end_time ?? h.h_end_time;
-      const nowMinutes = today.getHours() * 60 + today.getMinutes();
-      const startMinutes = this.timeToMinutes(startTime);
-      const endMinutes = this.timeToMinutes(endTime);
-
-      let isOpen = false;
-      if (endMinutes < startMinutes) {
-        isOpen = nowMinutes >= startMinutes || nowMinutes <= endMinutes;
-      } else {
-        isOpen = nowMinutes >= startMinutes && nowMinutes <= endMinutes;
-      }
-
-      return {
-        isOpen,
-        status: isOpen ? '营业中' : '已打烊',
-        type: 'regular',
-        businessHours: [{ startTime, endTime }],
-      };
-    }
-
-    // 今天没有常规营业时间：需区分「已配置其他星期但今天休息」与「完全未配置营业时间」
-    if (!regularHours || regularHours.length === 0) {
-      const totalHours = await this.dataSource
-        .createQueryBuilder()
-        .select('h')
-        .from('store_hours', 'h')
-        .where('h.store_id = :storeId', { storeId })
-        .getCount();
-      if (totalHours > 0) {
-        return {
-          isOpen: false,
-          status: '今日休息',
-          type: 'regular',
-          businessHours: null,
-        };
-      }
-    }
-
-    // 4. 没有设置任何营业时间
-    return {
-      isOpen: true,
-      status: '营业中',
-      type: 'none',
-      businessHours: null,
-      tip: '未设置营业时间，默认营业',
-    };
+    return resolveStoreOpenStatus(this.dataSource, storeId);
   }
 
   /**

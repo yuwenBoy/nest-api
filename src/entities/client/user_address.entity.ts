@@ -46,6 +46,12 @@ export class UserAddressEntity extends ClientBaseEntity{
   })
   isDefault: number;
 
+  @Column({ type: 'double', name: 'latitude', nullable: true, comment: '纬度' })
+  latitude: number;
+
+  @Column({ type: 'double', name: 'longitude', nullable: true, comment: '经度' })
+  longitude: number;
+
    @DeleteDateColumn({name:'deleted_at', comment: '删除时间', nullable: true })
   deletedAt: Date;  
 }

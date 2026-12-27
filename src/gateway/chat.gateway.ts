@@ -152,7 +152,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       const userRepository = this.dataSource.getRepository(UserEntity);
       const user = await userRepository.findOne({
         where: { id: numericUserId },
-        select: ['id', 'username', 'cname', 'userType', 'business_id'],
+        select: ['id', 'username', 'cname', 'nick_name', 'userType', 'business_id'],
       });
 
       if (!user) {
@@ -293,7 +293,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
     isBusiness: boolean;
     storeId: number | null;
   }> {
-    const fallbackName = user?.cname || user?.username || `用户${user?.id}`;
+    const fallbackName = user?.nick_name || user?.cname || user?.username || `用户${user?.id}`;
     if (user?.business_id) {
       try {
         const store = await this.dataSource.getRepository(StoreEntity).findOne({
@@ -359,7 +359,7 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       const userRepository = this.dataSource.getRepository(UserEntity);
       const users = await userRepository.find({
         where: { id: In([senderId, receiverId]) },
-        select: ['id', 'username', 'avatar', 'cname', 'userType', 'business_id'],
+        select: ['id', 'username', 'avatar', 'cname', 'nick_name', 'userType', 'business_id'],
       });
       const sender = users.find((u) => Number(u.id) === senderId);
       const receiver = users.find((u) => Number(u.id) === receiverId);
@@ -411,7 +411,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
         ...message,
         senderName: senderProfile.name,
         senderUsername: senderProfile.name,
-        senderCname: sender.cname,
+        senderCname: sender.nick_name || sender.cname,
+        senderNickName: sender.nick_name || '',
         senderAvatar: sender.avatar || '',
         senderIsBusiness: senderProfile.isBusiness,
         senderStoreId: senderProfile.storeId,
@@ -528,7 +529,8 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
         ...reply,
         senderName: profile.name,
         senderUsername: profile.name,
-        senderCname: receiver.cname,
+        senderCname: receiver.nick_name || receiver.cname,
+        senderNickName: receiver.nick_name || '',
         senderAvatar: receiver.avatar || '',
         senderIsBusiness: profile.isBusiness,
         senderStoreId: profile.storeId,

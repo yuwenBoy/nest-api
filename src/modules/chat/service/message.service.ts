@@ -185,7 +185,7 @@ export class MessageService {
     // 4. 查询用户信息
     const users = await this.dataSource.getRepository(UserEntity).find({
       where: { id: In(userIds) },
-      select: ['id', 'username', 'avatar', 'cname','phone','userType'], // 只选择需要的字段
+      select: ['id', 'username', 'avatar', 'cname', 'nick_name', 'phone', 'userType'], // 只选择需要的字段
     });
 
     const userMap = new Map(users.map((u) => [u.id, u]));
@@ -209,10 +209,10 @@ export class MessageService {
         if (!sender) {
           senderUsername = `用户${msg.senderId}`;
         } else if (sender.userType === 3) {
-          // 用户类型为3（顾客）：显示"用户+手机号后四位"
+          // 用户类型为3（顾客）：优先显示昵称，兜底"用户+手机号后四位"
           const phone = sender.phone || '';
           const phoneSuffix = phone.length >= 4 ? phone.slice(-4) : phone;
-          senderUsername = `用户${phoneSuffix}`;
+          senderUsername = sender.nick_name || `用户${phoneSuffix}`;
         } else if (sender.userType === 4) {
           // 用户类型为4（骑士）：显示"骑士+name"
           senderUsername = `骑士${sender.cname || sender.username || msg.senderId}`;
@@ -223,7 +223,8 @@ export class MessageService {
         return {
           ...msg,
           senderUsername,
-          senderCname: sender?.cname,
+          senderCname: sender?.nick_name || sender?.cname,
+          senderNickName: sender?.nick_name || '',
           senderAvatar: sender?.avatar || '',
           storeId: msg.storeId || null,
           storeName: msg.storeId ? (storeMap.get(Number(msg.storeId)) || '') : '',
@@ -255,7 +256,7 @@ export class MessageService {
     // 4. 查询用户信息
     const users = await this.dataSource.getRepository(UserEntity).find({
       where: { id: In(userIds) },
-      select: ['id', 'username', 'avatar', 'cname'], // 只选择需要的字段
+      select: ['id', 'username', 'avatar', 'cname', 'nick_name'], // 只选择需要的字段
     });
 
     const userMap = new Map(users.map((u) => [u.id, u]));
@@ -264,7 +265,10 @@ export class MessageService {
       .map((msg) => ({
         ...msg,
         senderUsername:
-          userMap.get(msg.senderId)?.username || `用户${msg.senderId}`,
+          userMap.get(msg.senderId)?.nick_name ||
+          userMap.get(msg.senderId)?.cname ||
+          userMap.get(msg.senderId)?.username ||
+          `用户${msg.senderId}`,
         isRead: msg.readAt !== null && msg.readAt !== undefined, // ✅ 添加 isRead 字段
       }))
       .reverse();

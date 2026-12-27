@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { InjectConnection, InjectRepository } from '@nestjs/typeorm';
+import { Connection, Repository } from 'typeorm';
 import { OrderEntity, OrderStatus } from '../../../../entities/business/order.entity';
 import { OrderItemEntity } from '../../../../entities/business/order_item.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { UserEntity } from '../../../../entities/admin/t_user.entity';
 import { ChatGateway } from '../../../../gateway/chat.gateway';
+import { restoreOrderStock } from '../../../../utils/order-stock';
 
 @Injectable()
 export class MerchantOrderService {
@@ -14,6 +15,8 @@ export class MerchantOrderService {
     private orderRepo: Repository<OrderEntity>,
     @InjectRepository(OrderItemEntity)
     private orderItemRepo: Repository<OrderItemEntity>,
+    @InjectConnection()
+    private readonly connection: Connection,
     private chatGateway: ChatGateway,
   ) {}
 
@@ -138,11 +141,23 @@ export class MerchantOrderService {
       return { success: false, message: '订单状态不正确' };
     }
 
-    await this.orderRepo.update(orderId, {
-      orderStatus: OrderStatus.CANCELED_MANUAL,
-      cancelReason,
-      cancelTime: new Date(),
-    });
+    const queryRunner = this.connection.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    try {
+      await queryRunner.manager.update(OrderEntity, orderId, {
+        orderStatus: OrderStatus.CANCELED_MANUAL,
+        cancelReason,
+        cancelTime: new Date(),
+      });
+      await restoreOrderStock(queryRunner, orderId);
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
 
     // 推送给用户：商家拒单
     this.chatGateway.server

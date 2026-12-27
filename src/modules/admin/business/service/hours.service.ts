@@ -321,16 +321,16 @@ export class HoursService {
 
   // 7. 营业中（ONLINE=3），检查时间
   if (store.status === StoreStatusEnum.ONLINE) {
-    // 未配置任何营业时间（如刚上线的新门店）：默认按营业中处理，
-    // 与 H5 门店列表 / 门店详情接口的口径保持一致
+    // 未配置任何营业时间：不可下单，提示商家先设置
+    // 与 H5 门店列表 / 门店详情 / 下单校验口径保持一致
     if (!businessHours || businessHours.length === 0) {
       return {
-        status: 'open',
+        status: 'no_hours',
         statusIndex: 3,
-        remark: '营业中',
-        color: '#07C160',
-        bgColor: '#E6F7ED',
-        detailContent: "<font><em style='font-weight: 500;font-style:normal'>暂未设置营业时间，默认营业中，客户可以下单</em><br/></font>",
+        remark: '未设置营业时间',
+        color: '#FF9100',
+        bgColor: '#FDF6EA',
+        detailContent: "<font><em style='font-weight: 500;font-style:normal'>暂未设置营业时间，客户暂不可下单，请点击右侧「修改」先设置营业时间</em><br/></font>",
         canOperate: true, // 可以关店/下线
       };
     }
@@ -351,7 +351,7 @@ export class HoursService {
         remark: '休息中',
         color: '#FF9100',
         bgColor: '#FDF6EA',
-        detailContent: "<font><em style='font-weight: 500;font-style:normal'>今日未设置营业时间，客户可以预定</em><br/></font>",
+        detailContent: "<font><em style='font-weight: 500;font-style:normal'>今日未设置营业时间，客户暂不可下单，可修改营业时间后恢复接单</em><br/></font>",
         canOperate: true, // 可以关店/下线
       };
     }
@@ -387,7 +387,7 @@ export class HoursService {
         remark: '休息中',
         color: '#FF9100',
         bgColor: '#FDF6EA',
-        detailContent: "<font><em style='font-weight: 500;font-style:normal'>当前不在营业时间，客户可以预定</em><br/></font>",
+        detailContent: "<font><em style='font-weight: 500;font-style:normal'>当前不在营业时间，客户暂不可下单</em><br/></font>",
         canOperate: true, // 可以关店/下线
       };
     }

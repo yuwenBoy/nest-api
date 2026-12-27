@@ -15,6 +15,10 @@ import {
   ProductSaleStatusEnum,
   StoreStatusEnum,
 } from '../../../../enum/business_enum';
+import { matchDeliveryArea } from '../../../../utils/delivery-area';
+import { deductOrderStock, restoreOrderStock } from '../../../../utils/order-stock';
+import { resolveStoreOpenStatus } from '../../../../utils/business-hours';
+import { UserTypeEnum } from '../../../../enum/admin_enum';
 
 @Injectable()
 export class UserOrderService {
@@ -64,6 +68,17 @@ export class UserOrderService {
     }
     if (Number(store.status) !== StoreStatusEnum.ONLINE) {
       throw new BadRequestException('门店当前未营业，无法下单');
+    }
+
+    // 2.1 营业时间校验：与顾客端列表/详情、商家端状态共用同一口径
+    const openStatus = await resolveStoreOpenStatus(
+      this.connection,
+      Number(body.storeId),
+    );
+    if (!openStatus.isOpen) {
+      throw new BadRequestException(
+        openStatus.tip || `门店${openStatus.status}，暂不可下单`,
+      );
     }
 
     // 3. 商品/规格校验，服务端重算价格（不信任前端金额）
@@ -119,11 +134,24 @@ export class UserOrderService {
         );
       }
       goodsTotalCents += Math.round(price * 100) * count;
+      // 规格展示值：优先用户选择的规格属性，其次规格名称，再取规格单位名（unit_info.name）
+      let unitInfo: any = null;
+      if (spec.unitInfo) {
+        try {
+          unitInfo = typeof spec.unitInfo === 'string'
+            ? JSON.parse(spec.unitInfo)
+            : spec.unitInfo;
+        } catch (e) {
+          unitInfo = null;
+        }
+      }
+      const specDisplayName =
+        item.specName || spec.name || unitInfo?.name || spec.weight || '';
       return {
         productId: product.id,
         productName: product.productName,
         specId: spec.id,
-        specName: item.specName || spec.name || '',
+        specName: specDisplayName,
         price,
         count,
         imageUrl: ((product.imageUrl || '').split(',')[0] || '').trim(),
@@ -133,17 +161,45 @@ export class UserOrderService {
     });
     const goodsTotal = goodsTotalCents / 100;
 
-    // 4. 配送费/起送价取门店启用中的最低配送区域（与首页列表展示口径一致）
-    const deliveryArea = await this.deliveryAreaRepo
-      .createQueryBuilder('da')
-      .where('da.storeId = :storeId', { storeId: store.id })
-      .andWhere('da.status = 1')
-      .orderBy('da.deliveryFee', 'ASC')
-      .getOne();
-    const deliveryFee = deliveryArea ? Number(deliveryArea.deliveryFee) || 0 : 0;
-    const minOrderAmount = deliveryArea
+    // 4. 配送费/起送价与配送范围校验
+    // 未配置配送区域的门店沿用原有口径（0 配送费、不拦截）；
+    // 已配置配送区域且能拿到收货坐标时，按实际命中的区域计算并在范围外拒绝下单。
+    const activeAreas = await this.deliveryAreaRepo.find({
+      where: { storeId: store.id, status: 1 },
+    });
+    let deliveryArea = activeAreas.length
+      ? [...activeAreas].sort(
+          (a, b) => Number(a.deliveryFee) - Number(b.deliveryFee),
+        )[0]
+      : null;
+    let deliveryFee = deliveryArea ? Number(deliveryArea.deliveryFee) || 0 : 0;
+    let minOrderAmount = deliveryArea
       ? Number(deliveryArea.minOrderAmount) || 0
       : 0;
+
+    if (activeAreas.length > 0) {
+      let userLng = Number(body.lng != null ? body.lng : body.longitude);
+      let userLat = Number(body.lat != null ? body.lat : body.latitude);
+      if ((!userLng || !userLat) && body.addressId) {
+        const addrRows = await this.connection.query(
+          'SELECT latitude, longitude FROM user_address WHERE id = ? AND profile_user_id = ?',
+          [body.addressId, userId],
+        );
+        if (addrRows && addrRows[0]) {
+          userLng = Number(addrRows[0].longitude);
+          userLat = Number(addrRows[0].latitude);
+        }
+      }
+      if (userLng && userLat) {
+        const matched = matchDeliveryArea(activeAreas, userLng, userLat);
+        if (!matched) {
+          throw new BadRequestException('收货地址不在门店配送范围内，请更换地址或门店');
+        }
+        deliveryArea = matched.area;
+        deliveryFee = Number(deliveryArea.deliveryFee) || 0;
+        minOrderAmount = Number(deliveryArea.minOrderAmount) || 0;
+      }
+    }
 
     if (goodsTotal < minOrderAmount) {
       throw new BadRequestException(
@@ -191,6 +247,9 @@ export class UserOrderService {
         payStatus: 0,
         orderStatus: 0,
       });
+
+      // 原子扣减库存（并发安全，失败则整个事务回滚）
+      await deductOrderStock(queryRunner, itemSnapshots);
 
       const savedOrder = await queryRunner.manager.save(OrderEntity, order);
 
@@ -405,8 +464,21 @@ export class UserOrderService {
       where: { orderId },
     });
 
-    const store = await this.storeRepo.findOne({where:{id:order.storeId}
-    });
+    const store = await this.storeRepo.findOne({ where: { id: order.storeId } });
+
+    // 商家账号ID（用于「联系商家」IM会话）：与订单列表口径一致，按门店所属商家查商家用户
+    let merchantUserId: number | null = null;
+    if (store && store.business_id) {
+      const merchantUser = await this.connection
+        .getRepository(UserEntity)
+        .createQueryBuilder('u')
+        .where('u.business_id = :businessId', { businessId: store.business_id })
+        .andWhere('u.user_type = :userType', { userType: UserTypeEnum.BUSINESSUSER })
+        .orderBy('u.id', 'ASC')
+        .getOne();
+      merchantUserId = merchantUser ? merchantUser.id : null;
+    }
+
     // 3. 格式化返回数据
     return {
       id: order.id,
@@ -420,7 +492,10 @@ export class UserOrderService {
       deliveryTime: order.deliveryTime || '尽快送达',
       storeId: order.storeId,
       storeName: order.storeName,
-      storePhone:store.contactInfo,
+      storePhone: store ? store.contactInfo : '',
+      storeLogo: store ? store.avatarImg : null,
+      merchantId: store ? store.business_id : null,
+      merchantUserId,
       goodsTotal: order.goodsTotal,
       deliveryFee: order.deliveryFee,
       discount: order.discount || 0,
@@ -447,7 +522,7 @@ export class UserOrderService {
         specName: item.specName,
         price: item.price,
         count: item.count,
-        img:null, //  item.imageUrl
+        img: item.imageUrl || null,
       })),
     };
   }
@@ -472,11 +547,24 @@ export class UserOrderService {
       return { success: false, message: '订单状态不允许取消' };
     }
 
-    await this.orderRepo.update(orderId, {
-      orderStatus: OrderStatus.CANCELED_MANUAL,
-      cancelReason: cancelReason || '用户主动取消',
-      cancelTime: new Date(),
-    });
+    const queryRunner = this.connection.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+    try {
+      await queryRunner.manager.update(OrderEntity, orderId, {
+        orderStatus: OrderStatus.CANCELED_MANUAL,
+        cancelReason: cancelReason || '用户主动取消',
+        cancelTime: new Date(),
+      });
+      // 归还库存，避免取消后库存被占用
+      await restoreOrderStock(queryRunner, orderId);
+      await queryRunner.commitTransaction();
+    } catch (error) {
+      await queryRunner.rollbackTransaction();
+      throw error;
+    } finally {
+      await queryRunner.release();
+    }
 
     // 通知商家（room 按商家用户ID：store -> business_id -> t_user）
     await this.emitToMerchant(order.storeId, 'order_canceled_by_user', {

@@ -16,4 +16,13 @@ export class DashboardController {
   async getHome(@CurrentUser() user: any, @Req() req: any) {
     return await this.dashboardService.getHomeData(user, req);
   }
+
+  /**
+   * 商家端门店配置完整度检查（顶部强制提示条）
+   */
+  @HttpCode(HttpStatus.OK)
+  @Post('store-setup')
+  async getStoreSetup(@CurrentUser() user: any, @Req() req: any) {
+    return await this.dashboardService.getStoreSetupCheck(user, req);
+  }
 }

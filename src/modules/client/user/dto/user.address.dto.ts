@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsPhoneNumber, IsBoolean, IsOptional } from 'class-validator';
+import { IsString, IsNotEmpty, IsPhoneNumber, IsBoolean, IsOptional, IsNumber } from 'class-validator';
 // 新增地址DTO
 export class CreateAddressDto {
   @IsString({ message: '收货人姓名必须是字符串' })
@@ -35,6 +35,14 @@ export class CreateAddressDto {
   detailAddress: string;
 
   isDefault: number;
+
+  @IsOptional()
+  @IsNumber({}, { message: '纬度必须是数字' })
+  latitude?: number;
+
+  @IsOptional()
+  @IsNumber({}, { message: '经度必须是数字' })
+  longitude?: number;
 }
 
 // 编辑地址DTO（继承新增DTO，增加ID）

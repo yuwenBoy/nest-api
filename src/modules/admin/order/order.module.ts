@@ -5,6 +5,8 @@ import { userOrderController } from './controller/userOrder.controller';
 import { UserOrderService } from './service/userOrder.service';
 import { MerchantOrderController } from './controller/merchantOrder.controller';
 import { MerchantOrderService } from './service/merchantOrder.service';
+import { OrderSettingController } from './controller/order-setting.controller';
+import { OrderSettingService } from './service/order-setting.service';
 import { OrderEntity } from '../../../entities/business/order.entity';
 import { OrderItemEntity } from '../../../entities/business/order_item.entity';
 import { MessageModule } from '../../chat/service/message.module';
@@ -22,10 +24,12 @@ import { AuthGuard } from '../../common/auth/auth.guard';
   controllers: [
     userOrderController,
     MerchantOrderController,
+    OrderSettingController,
   ],
   providers: [
     UserOrderService,
     MerchantOrderService,
+    OrderSettingService,
     AuthGuard,
   ],
 })

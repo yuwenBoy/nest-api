@@ -31,7 +31,7 @@ export class OperationLogService {
         .createQueryBuilder('log')
         .where(
           new Brackets((qb) => {
-            if (parameter.userName) {
+            if (parameter.requestPath) {
               qb.andWhere('log.requestPath LIKE :requestPath', {
                 requestPath: `%${parameter.requestPath}%`,
               });
@@ -246,15 +246,15 @@ export class OperationLogService {
         qb.andWhere('log.appType = :appType', { appType: parameter.appType });
       }
 
-      // 添加在线状态过滤
-      if (parameter.status) {
-        qb.andWhere('log.status = :status', { status: parameter.status });
+      // 添加在线状态过滤（status 存于内存会话，此处仅保留兼容；字符串 'online' 不参与 SQL 查询）
+      if (parameter.status && !isNaN(Number(parameter.status))) {
+        qb.andWhere('log.statusCode = :statusCode', { statusCode: Number(parameter.status) });
       }
 
-      // 添加用户名过滤
+      // 添加操作人过滤（表中无 username 字段，统一用 operator）
       if (parameter.username) {
-        qb.andWhere('log.username LIKE :username', {
-          username: `%${parameter.username}%`,
+        qb.andWhere('log.operator LIKE :usernameOperator', {
+          usernameOperator: `%${parameter.username}%`,
         });
       }
 
@@ -292,14 +292,10 @@ export class OperationLogService {
   async getExceptionLogs(parameter: any): Promise<PageListVo> {
     try {
       const [pageIndex, pageSize] = [parameter.page || 1, parameter.size || 10];
-      let qb = this.logRepository.createQueryBuilder('log').where(
-        new Brackets((qb) => {
-          // 查询异常日志：logLevel >= 2 或 statusCode != 0 或有错误堆栈
-          qb.where('log.logLevel >= :logLevel', { logLevel: 2 })
-            .orWhere('log.statusCode != :statusCode', { statusCode: 0 })
-            .orWhere('log.errorStack IS NOT NULL');
-        }),
-      );
+      // 异常日志统一按 logLevel 判定（1=正常，2=客户端/业务异常，3=服务异常）
+      let qb = this.logRepository
+        .createQueryBuilder('log')
+        .where('log.logLevel >= :minLogLevel', { minLogLevel: 2 });
 
       // 添加时间范围过滤
       if (parameter.startTime) {
@@ -584,13 +580,9 @@ export class OperationLogService {
   async getErrorLogList(parameter: any): Promise<PageListVo> {
     try {
       const [pageIndex, pageSize] = [parameter.page || 1, parameter.size || 10];
-      let qb = this.logRepository.createQueryBuilder('log').where(
-        new Brackets((qb) => {
-          qb.where('log.logLevel >= :logLevel', { logLevel: 2 })
-            .orWhere('log.statusCode != :statusCode', { statusCode: 0 })
-            .orWhere('log.errorStack IS NOT NULL');
-        }),
-      );
+      let qb = this.logRepository
+        .createQueryBuilder('log')
+        .where('log.logLevel >= :minLogLevel', { minLogLevel: 2 });
 
       // 过滤条件
       if (parameter.startTime) {
@@ -606,6 +598,11 @@ export class OperationLogService {
       if (parameter.operator) {
         qb.andWhere('log.operator LIKE :operator', {
           operator: `%${parameter.operator}%`,
+        });
+      }
+      if (parameter.requestPath) {
+        qb.andWhere('log.requestPath LIKE :requestPath', {
+          requestPath: `%${parameter.requestPath}%`,
         });
       }
 
@@ -741,8 +738,6 @@ export class OperationLogService {
         .createQueryBuilder()
         .delete()
         .where('logLevel >= :logLevel', { logLevel: 2 })
-        .orWhere('statusCode != :statusCode', { statusCode: 0 })
-        .orWhere('errorStack IS NOT NULL')
         .execute();
 
       Logger.log(`清空异常日志，数量：${result.affected}`);

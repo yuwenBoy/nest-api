@@ -30,7 +30,7 @@ export class MessageService {
 
     const users = await this.dataSource.getRepository(UserEntity).find({
       where: { id: In([...userIds]) },
-      select: ['id', 'username', 'cname', 'avatar', 'business_id', 'onlineStatus', 'userType']
+      select: ['id', 'username', 'cname', 'nick_name', 'avatar', 'business_id', 'onlineStatus', 'userType']
     });
 
     const businessIds = users.filter(u => u.business_id).map(u => u.business_id);
@@ -58,7 +58,7 @@ export class MessageService {
       const user = userMap.get(otherUserId);
 
       if (!conversationMap.has(otherUserId)) {
-        let name = user?.cname || user?.username || `用户${otherUserId}`;
+        let name = user?.nick_name || user?.cname || user?.username || `用户${otherUserId}`;
         let storeId: number | null = null;
         
         if (user?.business_id) {
@@ -125,7 +125,7 @@ export class MessageService {
     const users = userIds.length > 0
       ? await this.dataSource.getRepository(UserEntity).find({
           where: { id: In(userIds) },
-          select: ['id', 'username', 'cname', 'avatar']
+          select: ['id', 'username', 'cname', 'nick_name', 'avatar']
         })
       : [];
 
@@ -155,7 +155,7 @@ export class MessageService {
         isRead: !!msg.readAt,
         storeId: msg.storeId || null,
         storeName: msg.storeId ? (storeNameMap.get(Number(msg.storeId)) || '') : '',
-        senderName: userMap.get(msg.senderId)?.cname || userMap.get(msg.senderId)?.username || '',
+        senderName: userMap.get(msg.senderId)?.nick_name || userMap.get(msg.senderId)?.cname || userMap.get(msg.senderId)?.username || '',
         senderAvatar: userMap.get(msg.senderId)?.avatar || ''
       };
     });

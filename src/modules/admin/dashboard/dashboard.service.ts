@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { OrderStatus, OrderStatusText } from '../../../entities/business/order.entity';
+import { getStoreSetupIssues } from '../../../utils/store-setup';
 
 /**
  * 商家端 / 系统管理员端首页聚合数据
@@ -274,6 +275,69 @@ export class DashboardService {
       });
     }
     return todos;
+  }
+
+  /**
+   * 商家端门店配置完整度检查（顶部提示条使用）
+   * 平台管理员直接返回 ready，不展示提示
+   */
+  async getStoreSetupCheck(user: any, req: any): Promise<any> {
+    const isAdmin = Number(user?.userType) === 1;
+    if (isAdmin) {
+      return { storeId: null, storeName: '', storeStatus: null, statusText: '', ready: true, issues: [] };
+    }
+    const storeId = await this.resolveStoreId(user, req);
+    if (!storeId) {
+      return {
+        storeId: null,
+        storeName: '',
+        storeStatus: null,
+        statusText: '',
+        ready: false,
+        issues: [
+          {
+            key: 'baseInfo',
+            label: '未关联门店',
+            tip: '当前账号未关联任何门店，请先完成门店入驻',
+          },
+        ],
+      };
+    }
+    const storeRows = await this.query(
+      'SELECT id, store_name, status FROM store WHERE id = ? LIMIT 1',
+      [storeId],
+    );
+    const store = storeRows[0] || {};
+    const issues = await getStoreSetupIssues(this.dataSource, storeId);
+    return {
+      storeId,
+      storeName: store.store_name || `门店${storeId}`,
+      storeStatus: store.status ?? null,
+      statusText: this.getStoreStatusText(store.status),
+      ready: issues.length === 0,
+      issues,
+    };
+  }
+
+  private getStoreStatusText(status: any): string {
+    switch (Number(status)) {
+      case 0:
+        return '已下线';
+      case 1:
+        return '审核中';
+      case 2:
+        return '待上线';
+      case 3:
+        return '营业中';
+      case 4:
+        return '暂停营业';
+      case 5:
+        return '永久封禁';
+      case 6:
+        return '审核驳回';
+      default:
+        return '未知状态';
+    }
   }
 
   private async resolveStoreId(user: any, req: any): Promise<number | null> {

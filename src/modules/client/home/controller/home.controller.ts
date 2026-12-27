@@ -46,19 +46,24 @@ export class HomeController {
   /**
    * 检查配送范围
    * POST /home/checkDeliveryArea
-   * Body: { storeId, lng, lat }
+   * Body: { storeId, lng, lat } 或 { storeId, addressId }
    */
   @Post('checkDeliveryArea')
   @HttpCode(HttpStatus.OK)
   async checkDeliveryArea(@Body() body: any): Promise<any> {
-    const { storeId, lng, lat } = body;
+    const { storeId, lng, lat, addressId } = body;
     if (!storeId) {
       throw new HttpException('缺少参数storeId', HttpStatus.BAD_REQUEST);
     }
-    if (!lng || !lat) {
-      throw new HttpException('缺少参数lng或lat', HttpStatus.BAD_REQUEST);
+    if ((!lng || !lat) && !addressId) {
+      throw new HttpException('缺少参数lng/lat或addressId', HttpStatus.BAD_REQUEST);
     }
-    return this.homeService.checkDeliveryArea(storeId, Number(lng), Number(lat));
+    return this.homeService.checkDeliveryArea(
+      storeId,
+      lng != null ? Number(lng) : undefined,
+      lat != null ? Number(lat) : undefined,
+      addressId != null ? Number(addressId) : undefined,
+    );
   }
 
   /**

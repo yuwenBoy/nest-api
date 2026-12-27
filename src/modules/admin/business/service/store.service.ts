@@ -24,6 +24,10 @@ import {
 import { AuditLogEntity } from '../../../../entities/business/audit_log.entity';
 import { AuditStatusEnum, AuditTargetType } from '../../../../enum/audit_enum';
 import { UserEntity } from '../../../../entities/admin/t_user.entity';
+import {
+  formatStoreSetupIssues,
+  getStoreSetupIssues,
+} from '../../../../utils/store-setup';
 
 @Injectable()
 export class StoreService {
@@ -1007,6 +1011,14 @@ export class StoreService {
       const statusText = this.getStatusText(store.status);
       throw new BadRequestException(
         `当前门店状态为【${statusText}】，无法立即上线`,
+      );
+    }
+
+    // 上线前置校验：门店配置不完整不允许上线（与顾客端展示口径一致）
+    const setupIssues = await getStoreSetupIssues(this.storeRepository, store.id);
+    if (setupIssues.length > 0) {
+      throw new BadRequestException(
+        `门店尚未完成配置，无法上线：${formatStoreSetupIssues(setupIssues)}，请先完成设置`,
       );
     }
 

@@ -93,7 +93,7 @@ export class UserAddressController {
 
   @Get('defaultAddress')
   async getDefaultAddress(@CurrentUser() user) {
-    const userId = user.id;
+    const userId = user.userId || user.id;
     return this.userAddressService.getDefaultAddress(userId);
   }
 }

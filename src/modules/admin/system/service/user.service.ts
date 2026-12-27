@@ -396,7 +396,7 @@ last_msg AS (
 SELECT 
     a.id,
     a.username,
-    a.cname AS name,
+    COALESCE(NULLIF(a.nick_name,''), NULLIF(a.cname,''), NULLIF(a.username,''), CONCAT('用户', a.id)) AS name,
     a.phone,
     a.nick_name,
     r.name AS role_name,

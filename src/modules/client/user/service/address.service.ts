@@ -4,6 +4,7 @@ import { UserAddressEntity } from '../../../../entities/client/user_address.enti
 import { Not, Repository } from 'typeorm';
 import { CreateAddressDto, UpdateAddressDto } from '../dto/user.address.dto';
 import { IdDto } from '../dto/id.dto';
+import { buildAddressText, geocodeAddress } from '../../../../utils/geocode';
 
 @Injectable()
 export class UserAddressService {
@@ -54,8 +55,15 @@ export class UserAddressService {
       );
     }
 
+    // 未手填坐标时，按地址文本自动解析经纬度，供配送范围校验使用
+    const coords =
+      createAddressDto.latitude && createAddressDto.longitude
+        ? { latitude: createAddressDto.latitude, longitude: createAddressDto.longitude }
+        : (await geocodeAddress(buildAddressText(createAddressDto), createAddressDto.city)) || {};
+
     const address = this.addressRepository.create({
       ...createAddressDto,
+      ...coords,
       profileUserId:customerId,
       isDefault: createAddressDto.isDefault, // 转数字存储
     });
@@ -86,10 +94,17 @@ export class UserAddressService {
       );
     }
 
+    // 未传坐标时自动按地址文本解析（编辑地址文本后也会重新解析）
+    const coords =
+      updateAddressDto.latitude && updateAddressDto.longitude
+        ? { latitude: updateAddressDto.latitude, longitude: updateAddressDto.longitude }
+        : (await geocodeAddress(buildAddressText(updateAddressDto), updateAddressDto.city)) || {};
+
     await this.addressRepository.update(
       { id: updateAddressDto.id, profileUserId:customerId },
       {
         ...updateAddressDto,
+        ...coords,
         isDefault: updateAddressDto.isDefault,
       },
     );
@@ -144,7 +159,16 @@ export class UserAddressService {
   async getDefaultAddress(customerId: number) {
     const result = await this.addressRepository.findOne({
       where: { profileUserId:customerId, isDefault: 1, deletedAt: null },
+      order: { updatedAt: 'DESC' },
     });
-    return {id:result.id, name: result.receiver, phone: result.phone, detail: result.detailAddress};
+    if (!result) return null;
+    return {
+      id: result.id,
+      name: result.receiver,
+      phone: result.phone,
+      detail: result.detailAddress,
+      latitude: result.latitude,
+      longitude: result.longitude,
+    };
   }
 }
