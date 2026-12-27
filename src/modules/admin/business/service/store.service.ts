@@ -28,6 +28,11 @@ import {
   formatStoreSetupIssues,
   getStoreSetupIssues,
 } from '../../../../utils/store-setup';
+import {
+  formatValidityReasons,
+  resolveStoreValidity,
+  StoreValidity,
+} from '../../../../utils/store-validity';
 
 @Injectable()
 export class StoreService {
@@ -557,19 +562,14 @@ export class StoreService {
     const longitude = parseCoordinate(storeData.longitude, '门店经度');
     if (longitude !== undefined) patch.longitude = longitude;
 
-    // 营业/暂停营业按钮通过编辑接口提交状态，仅允许这两种状态之间切换
+    // 营业状态必须走状态机操作（上线 / 暂停营业 / 恢复营业），禁止通过编辑接口直接改状态
     if (
       storeData.status !== undefined &&
       Number(storeData.status) !== Number(store.status)
     ) {
-      const allowed = [StoreStatusEnum.ONLINE, StoreStatusEnum.PAUSE];
-      const nextStatus = Number(storeData.status);
-      if (!allowed.includes(Number(store.status)) || !allowed.includes(nextStatus)) {
-        throw new BadRequestException('当前门店状态不允许通过该接口修改营业状态');
-      }
-      patch.status = nextStatus;
-      // 与 StoreEntity.syncOnlineStatus() 保持一致：营业中/暂停营业均视为在线
-      patch.online = StoreOnlineEnum.INLINE;
+      throw new BadRequestException(
+        '门店营业状态需通过「立即上线 / 恢复营业 / 暂停营业 / 下线」操作变更，不能直接编辑修改',
+      );
     }
     await this.storeRepository.update(store.id, patch);
     const updatedStore = await this.storeRepository.findOne({
@@ -1001,33 +1001,48 @@ export class StoreService {
    * 限制：审核中(1)/驳回(6)/封禁(5) 不能直接上线
    */
   private async onlineShop(store: StoreEntity) {
-    // 校验状态合法性
-    const allowStatus = [
-      StoreStatusEnum.OFFLINE,
-      StoreStatusEnum.PAUSE,
-      StoreStatusEnum.AUDIT_APPROVED,
-    ];
-    if (!allowStatus.includes(store.status)) {
-      const statusText = this.getStatusText(store.status);
+    // 统一有效性判定：状态流转 + 平台管控 + 配置完整度 + 商家主体状态
+    const validity = await resolveStoreValidity(this.storeRepository, store.id);
+
+    if (
+      [
+        StoreStatusEnum.PENDING_AUDIT,
+        StoreStatusEnum.AUDIT_REJECTED,
+        StoreStatusEnum.FORBIDDEN,
+      ].includes(Number(store.status))
+    ) {
       throw new BadRequestException(
-        `当前门店状态为【${statusText}】，无法立即上线`,
+        `当前门店状态为【${this.getStatusText(store.status)}】，无法上线`,
       );
     }
 
-    // 上线前置校验：门店配置不完整不允许上线（与顾客端展示口径一致）
-    const setupIssues = await getStoreSetupIssues(this.storeRepository, store.id);
-    if (setupIssues.length > 0) {
+    // 平台强制下线的门店不允许商家自行上线，必须由平台恢复
+    if (
+      Number(store.status) === StoreStatusEnum.OFFLINE &&
+      Number(store.offlineType) === OfflineType.PLATFORM
+    ) {
       throw new BadRequestException(
-        `门店尚未完成配置，无法上线：${formatStoreSetupIssues(setupIssues)}，请先完成设置`,
+        `门店已被平台强制下线${store.offlineReason ? `（${store.offlineReason}）` : ''}，请联系平台运营恢复`,
       );
     }
 
-    // 更新状态为营业中，清除定时暂停任务
+    if (!validity.canOnline) {
+      const detail = validity.onlineBlockReasons.length
+        ? formatValidityReasons(validity.onlineBlockReasons, true)
+        : formatStoreSetupIssues(validity.setupIssues);
+      throw new BadRequestException(
+        `门店暂不满足上线条件，无法上线：${detail}`,
+      );
+    }
+
+    // 更新状态为营业中，清除平台下线标记
     store.status = StoreStatusEnum.ONLINE;
+    store.offlineType = OfflineType.ACTIVE;
+    store.offlineReason = null;
+    store.pauseReason = null;
     store.syncOnlineStatus(); // 联动online=1
     store.updatedAt = new Date();
     await this.storeRepository.save(store);
-    // await this.redisService.del(`store:delay_pause:${store.id}`);
 
     return { code: 0, msg: '门店上线成功' };
   }
@@ -1108,8 +1123,10 @@ export class StoreService {
       );
     }
 
-    // 更新状态为已下线，清空定时时间
+    // 更新状态为已下线
     store.status = StoreStatusEnum.OFFLINE;
+    store.offlineType = OfflineType.ACTIVE;
+    store.offlineReason = null;
     store.pauseReason = PauseReason.MERCHANT;
     store.syncOnlineStatus(); // 联动online=0
     store.updatedAt = new Date();
@@ -1117,6 +1134,64 @@ export class StoreService {
     // await this.redisService.del(`store:delay_pause:${store.id}`);
 
     return { code: 0, msg: '门店已下线' };
+  }
+
+  /**
+   * 查询门店有效性（商家端弹窗 / 平台端查看共用）
+   */
+  async getStoreValidity(dto: any, userInfo?: UserInfoDto): Promise<StoreValidity> {
+    const store = await this.findOwnedStore(dto?.storeId ?? dto?.id, userInfo);
+    return await resolveStoreValidity(this.storeRepository, store.id);
+  }
+
+  /**
+   * 平台强制下线门店（商家端将看到「门店已被平台强制下线」并无法自行上线）
+   */
+  async platformOffline(dto: any, userInfo?: UserInfoDto): Promise<any> {
+    if (!this.isPlatformUser(userInfo)) {
+      throw new ForbiddenException('仅平台管理员可强制下线门店');
+    }
+    const reason = String(dto?.reason || '').trim().slice(0, 200);
+    if (!reason) {
+      throw new BadRequestException('请填写下线原因，商家端会展示该原因');
+    }
+    const store = await this.findOwnedStore(dto?.storeId ?? dto?.id, userInfo);
+    if (Number(store.status) === StoreStatusEnum.FORBIDDEN) {
+      throw new BadRequestException('该门店已永久封禁，无需重复下线');
+    }
+    store.status = StoreStatusEnum.OFFLINE;
+    store.offlineType = OfflineType.PLATFORM;
+    store.offlineReason = reason;
+    store.pauseReason = PauseReason.PLATFORM;
+    store.syncOnlineStatus();
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
+    return { code: 0, msg: '门店已强制下线' };
+  }
+
+  /**
+   * 平台恢复被强制下线的门店
+   * 恢复后回到「待上线」状态，由商家完成配置校验后自行上线（避免配置仍有问题时被直接放出）
+   */
+  async platformRestore(dto: any, userInfo?: UserInfoDto): Promise<any> {
+    if (!this.isPlatformUser(userInfo)) {
+      throw new ForbiddenException('仅平台管理员可恢复门店');
+    }
+    const store = await this.findOwnedStore(dto?.storeId ?? dto?.id, userInfo);
+    if (
+      Number(store.status) !== StoreStatusEnum.OFFLINE ||
+      Number(store.offlineType) !== OfflineType.PLATFORM
+    ) {
+      throw new BadRequestException('仅「被平台强制下线」的门店支持恢复操作');
+    }
+    store.status = StoreStatusEnum.AUDIT_APPROVED;
+    store.offlineType = OfflineType.ACTIVE;
+    store.offlineReason = null;
+    store.pauseReason = null;
+    store.syncOnlineStatus();
+    store.updatedAt = new Date();
+    await this.storeRepository.save(store);
+    return { code: 0, msg: '门店已恢复为「待上线」，商家完成校验后可重新上线' };
   }
 
   //   /**

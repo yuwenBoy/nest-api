@@ -63,7 +63,7 @@ export interface AutoProductHistoryItem {
 }
 
 const DEFAULT_SETTINGS: AutoProductSettings = {
-  enabled: true,
+  enabled: false, // 默认关闭定时生成，需手动开启；开启后才会在设定时间执行
   runHour: 4, // 与 03:00 数据库备份错开
   countPerStore: 3,
   storeIds: [],

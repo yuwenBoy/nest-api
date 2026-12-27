@@ -100,6 +100,16 @@ export class StoreEntity extends BusinessBaseEntity {
   })
   pauseReason: PauseReason;
 
+  // 下线 / 无效原因（平台强制下线等场景记录给商家看）
+  @Column({
+    name: 'offline_reason',
+    type: 'varchar',
+    length: 255,
+    nullable: true,
+    comment: '下线/无效原因'
+  })
+  offlineReason: string;
+
   syncOnlineStatus(): void {
     this.online = [StoreStatusEnum.ONLINE, StoreStatusEnum.PAUSE].includes(this.status) ? 1 : 0;
   }

@@ -20,6 +20,7 @@ import { StoreHoursEntity } from '../../../../entities/store/store_hours.entity'
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { StoreStatusEnum } from '../../../../enum/business_enum';
 import { UserInfoDto } from '../../system/dto/user/userInfo.dto';
+import { resolveStoreValidity, StoreValidity } from '../../../../utils/store-validity';
 
 @Injectable()
 export class HoursService {
@@ -202,8 +203,9 @@ export class HoursService {
       order: { dayOfWeek: 'ASC' },
     });
 
-    // 判断状态
-    const statusInfo = this.calculateStatus(store, businessHours);
+    // 判断状态（营业中但配置不完整 => 门店无效）
+    const validity = await resolveStoreValidity(this.storeRepository, store.id);
+    const statusInfo = this.calculateStatus(store, businessHours, validity);
     const timeInfo = this.formatBusinessTime(businessHours);
 
     return {
@@ -240,9 +242,25 @@ export class HoursService {
   private calculateStatus(
   store: StoreEntity,
   businessHours: StoreHoursEntity[],
+  validity?: StoreValidity,
 ) {
   // 1. 已下线（OFFLINE=0，最高优先级）
   if (store.status === StoreStatusEnum.OFFLINE) {
+    // 平台强制下线：商家不能自行上线，只能看原因
+    if (Number(store.offlineType) === 2) {
+      const reasonText = store.offlineReason
+        ? `：${store.offlineReason}`
+        : '，请联系平台运营了解原因';
+      return {
+        status: 'platform_offline',
+        statusIndex: 4,
+        remark: '平台下线',
+        color: '#FA5555',
+        bgColor: '#FDF6EA',
+        detailContent: `<font><em style='font-weight: 500;font-style:normal'>您的店铺已被平台强制下线${reasonText}</em><br/></font>`,
+        canOperate: false, // 只能由平台恢复
+      };
+    }
     return {
       status: 'offline',
       statusIndex: 4,
@@ -250,7 +268,7 @@ export class HoursService {
       color: '#FA5555',
       bgColor: '#FDF6EA',
       detailContent:"<font><em style='font-weight: 500;font-style:normal'>您的门店已经下线，无法正常营业</em><br/></font>",
-      canOperate: true, // 可以上线
+      canOperate: true, // 可申请上线（需通过配置校验）
     };
   }
 
@@ -319,8 +337,23 @@ export class HoursService {
     };
   }
 
-  // 7. 营业中（ONLINE=3），检查时间
+  // 7. 营业中（ONLINE=3），先看配置是否完整
   if (store.status === StoreStatusEnum.ONLINE) {
+    // 营业中但配置不完整（如删光了商品/取消了配送区域）=> 门店无效，不可接单
+    const setupIssues = validity?.setupIssues || [];
+    if (setupIssues.length > 0) {
+      const labels = setupIssues.map((i) => i.label).join('、');
+      return {
+        status: 'invalid',
+        statusIndex: 4,
+        remark: '门店无效',
+        color: '#FA5555',
+        bgColor: '#FDF6EA',
+        detailContent: `<font><em style='font-weight: 500;font-style:normal'>门店配置不完整，已被置为无效状态：${labels}。顾客端暂不可下单，请补全后恢复营业</em><br/></font>`,
+        canOperate: true, // 可关店/下线
+      };
+    }
+
     // 未配置任何营业时间：不可下单，提示商家先设置
     // 与 H5 门店列表 / 门店详情 / 下单校验口径保持一致
     if (!businessHours || businessHours.length === 0) {
@@ -534,12 +567,13 @@ private getOperations(store: StoreEntity, canOperate: boolean) {
 
   const operations = [];
 
-  // 1. 已下线（OFFLINE=0）：立即上线
+  // 1. 已下线（OFFLINE=0）：平台强制下线不可操作，商家主动下线可立即上线
   if (store.status === StoreStatusEnum.OFFLINE) {
+    if (Number(store.offlineType) === 2) return operations;
     operations.push({
       code: 1,
       operationTitle: '立即上线',
-      operationRemark: '恢复门店上线，审核通过后即可营业',
+      operationRemark: '需通过门店配置校验，未通过将提示缺失项',
       setAsh: false,
       needShow: true,
     });

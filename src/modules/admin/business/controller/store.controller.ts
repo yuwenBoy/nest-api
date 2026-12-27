@@ -197,4 +197,28 @@ export class StoreController {
   async offlineShop(@Body() dto: StoreOperationDto, @CurrentUser() userInfo: UserInfoDto) {
     return await this.storeService.handleStoreOperation(StoreOperationTypeEnum.OFFLINE_MANUAL, dto, userInfo);
   }
+
+  // 查询门店有效性（状态 + 配置 + 平台管控）
+  @Post('validity')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '门店有效性', description: '返回门店当前是否有效、阻断原因与是否可上线' })
+  async getValidity(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.getStoreValidity(dto, userInfo);
+  }
+
+  // 平台强制下线门店
+  @Post('platform-offline')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '平台强制下线门店', description: '仅平台管理员可操作，需填写原因' })
+  async platformOffline(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.platformOffline(dto, userInfo);
+  }
+
+  // 平台恢复被强制下线的门店（回到待上线）
+  @Post('platform-restore')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: '平台恢复门店', description: '将平台强制下线的门店恢复为待上线' })
+  async platformRestore(@Body() dto: any, @CurrentUser() userInfo: UserInfoDto) {
+    return await this.storeService.platformRestore(dto, userInfo);
+  }
 }

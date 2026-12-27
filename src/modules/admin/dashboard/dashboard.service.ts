@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { OrderStatus, OrderStatusText } from '../../../entities/business/order.entity';
 import { getStoreSetupIssues } from '../../../utils/store-setup';
+import { resolveStoreValidity } from '../../../utils/store-validity';
 
 /**
  * 商家端 / 系统管理员端首页聚合数据
@@ -95,8 +96,14 @@ export class DashboardService {
     const businessCount = Number(
       (await this.query('SELECT COUNT(*) AS n FROM business'))[0]?.n || 0,
     );
+    // 仅统计系统账号（平台管理员 + 商家账号），顾客（user_type=3）在「顾客管理」单独统计，
+    // 与「组织架构 → 用户管理」列表口径保持一致
     const userCount = Number(
-      (await this.query('SELECT COUNT(*) AS n FROM t_user'))[0]?.n || 0,
+      (
+        await this.query(
+          'SELECT COUNT(*) AS n FROM t_user WHERE user_type IN (1, 2)',
+        )
+      )[0]?.n || 0,
     );
     const storeCount = Number(
       (await this.query('SELECT COUNT(*) AS n FROM store'))[0]?.n || 0,
@@ -284,38 +291,60 @@ export class DashboardService {
   async getStoreSetupCheck(user: any, req: any): Promise<any> {
     const isAdmin = Number(user?.userType) === 1;
     if (isAdmin) {
-      return { storeId: null, storeName: '', storeStatus: null, statusText: '', ready: true, issues: [] };
+      return {
+        storeId: null,
+        storeName: '',
+        storeStatus: null,
+        statusText: '',
+        ready: true,
+        valid: true,
+        canOnline: false,
+        effectiveStatus: '',
+        issues: [],
+        setupIssues: [],
+        blockingReasons: [],
+        onlineBlockReasons: [],
+      };
     }
     const storeId = await this.resolveStoreId(user, req);
     if (!storeId) {
+      const noStoreReason = [
+        {
+          key: 'noStore',
+          label: '未关联门店',
+          tip: '当前账号未关联任何门店，请先完成门店入驻',
+        },
+      ];
       return {
         storeId: null,
         storeName: '',
         storeStatus: null,
         statusText: '',
         ready: false,
-        issues: [
-          {
-            key: 'baseInfo',
-            label: '未关联门店',
-            tip: '当前账号未关联任何门店，请先完成门店入驻',
-          },
-        ],
+        valid: false,
+        canOnline: false,
+        effectiveStatus: 'invalid',
+        issues: noStoreReason,
+        setupIssues: [],
+        blockingReasons: noStoreReason,
+        onlineBlockReasons: noStoreReason,
       };
     }
-    const storeRows = await this.query(
-      'SELECT id, store_name, status FROM store WHERE id = ? LIMIT 1',
-      [storeId],
-    );
-    const store = storeRows[0] || {};
-    const issues = await getStoreSetupIssues(this.dataSource, storeId);
+    const validity = await resolveStoreValidity(this.dataSource, storeId);
     return {
       storeId,
-      storeName: store.store_name || `门店${storeId}`,
-      storeStatus: store.status ?? null,
-      statusText: this.getStoreStatusText(store.status),
-      ready: issues.length === 0,
-      issues,
+      storeName: validity.storeName || `门店${storeId}`,
+      storeStatus: validity.status ?? null,
+      statusText: validity.statusText,
+      ready: validity.valid,
+      valid: validity.valid,
+      canOnline: validity.canOnline,
+      effectiveStatus: validity.effectiveStatus,
+      // 兼容旧字段：配置缺失项
+      issues: validity.setupIssues,
+      setupIssues: validity.setupIssues,
+      blockingReasons: validity.blockingReasons,
+      onlineBlockReasons: validity.onlineBlockReasons,
     };
   }
 

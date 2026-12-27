@@ -18,6 +18,10 @@ import {
 import { matchDeliveryArea } from '../../../../utils/delivery-area';
 import { deductOrderStock, restoreOrderStock } from '../../../../utils/order-stock';
 import { resolveStoreOpenStatus } from '../../../../utils/business-hours';
+import {
+  formatStoreSetupIssues,
+  getStoreSetupIssues,
+} from '../../../../utils/store-setup';
 import { UserTypeEnum } from '../../../../enum/admin_enum';
 
 @Injectable()
@@ -70,7 +74,18 @@ export class UserOrderService {
       throw new BadRequestException('门店当前未营业，无法下单');
     }
 
-    // 2.1 营业时间校验：与顾客端列表/详情、商家端状态共用同一口径
+    // 2.1 门店有效性校验：配置不完整的门店视为「门店无效」，不可接单
+    const setupIssues = await getStoreSetupIssues(
+      this.connection,
+      Number(body.storeId),
+    );
+    if (setupIssues.length > 0) {
+      throw new BadRequestException(
+        `门店暂不可下单：${formatStoreSetupIssues(setupIssues)}`,
+      );
+    }
+
+    // 2.2 营业时间校验：与顾客端列表/详情、商家端状态共用同一口径
     const openStatus = await resolveStoreOpenStatus(
       this.connection,
       Number(body.storeId),
