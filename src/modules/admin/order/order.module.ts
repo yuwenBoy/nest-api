@@ -7,8 +7,12 @@ import { MerchantOrderController } from './controller/merchantOrder.controller';
 import { MerchantOrderService } from './service/merchantOrder.service';
 import { OrderSettingController } from './controller/order-setting.controller';
 import { OrderSettingService } from './service/order-setting.service';
+import { PlatformOrderController } from './controller/platformOrder.controller';
+import { PlatformOrderService } from './service/platformOrder.service';
 import { OrderEntity } from '../../../entities/business/order.entity';
 import { OrderItemEntity } from '../../../entities/business/order_item.entity';
+import { StoreEntity } from '../../../entities/store/store.entity';
+import { BusinessEntity } from '../../../entities/business/business.entity';
 import { MessageModule } from '../../chat/service/message.module';
 import { AuthGuard } from '../../common/auth/auth.guard';
 
@@ -19,17 +23,21 @@ import { AuthGuard } from '../../common/auth/auth.guard';
     TypeOrmModule.forFeature([
       OrderEntity,
       OrderItemEntity,
+      StoreEntity,
+      BusinessEntity,
     ]),
   ],
   controllers: [
     userOrderController,
     MerchantOrderController,
     OrderSettingController,
+    PlatformOrderController,
   ],
   providers: [
     UserOrderService,
     MerchantOrderService,
     OrderSettingService,
+    PlatformOrderService,
     AuthGuard,
   ],
 })
