@@ -304,14 +304,22 @@ export class UserOrderService {
     status: any,
     page: any = 1,
     pageSize: any = 10,
-    statusList?: any[],
+    statusList?: any,
   ) {
     // 将 status 转换为数字
     const statusNum = Number(status);
     const pageNum = Math.max(1, Number(page) || 1);
     const pageSizeNum = Math.max(1, Number(pageSize) || 10);
     // 多状态过滤（如已关闭=6,7,8），优先于单一 status
-    const statusFilter = (Array.isArray(statusList) ? statusList : [])
+    // 兼容数组、逗号分隔字符串（form-urlencoded 提交时数组会变成字符串）以及对象
+    const rawStatusList = Array.isArray(statusList)
+      ? statusList
+      : typeof statusList === 'string'
+        ? statusList.split(',')
+        : statusList && typeof statusList === 'object'
+          ? Object.values(statusList)
+          : [];
+    const statusFilter = rawStatusList
       .map(Number)
       .filter((n) => !isNaN(n));
 
@@ -384,7 +392,7 @@ export class UserOrderService {
 
     const orders = await queryBuilder
       .select([
-        'order.id',
+        'order.id as order_id',
         'order.order_no as orderNo',
         'order.order_status as orderStatus',
         'order.final_total as finalTotal',
@@ -394,6 +402,7 @@ export class UserOrderService {
         'order.rider_name as riderName',
         'order.rider_phone as riderPhone',
         'store.business_id as merchantId',
+        'store.id as storeId',
         'user.id as merchantUserId',
         'store.store_name as storeName',
         'store.avatar_img as storeLogo',
@@ -414,7 +423,8 @@ export class UserOrderService {
     // 格式化结构
     const map = {};
     for (const row of orders) {
-      const orderId = row.order_id;
+      const orderId =
+        row.order_id !== undefined ? row.order_id : row.orderId !== undefined ? row.orderId : row.id;
 
       if (!map[orderId]) {
         map[orderId] = {
@@ -431,7 +441,8 @@ export class UserOrderService {
           riderName: row.riderName || row.rider_name,
           riderPhone: row.riderPhone || row.rider_phone,
           merchantUserId: row.merchantUserId,
-          merchantId:row.merchantId,
+          merchantId: row.merchantId,
+          storeId: row.storeId || row.store_id,
           items: [],
         };
       }
@@ -814,7 +825,7 @@ export class UserOrderService {
     };
 
     counts.forEach((item: any) => {
-      const status = item.status;
+      const status = Number(item.status);
       const count = parseInt(item.count);
 
       switch (status) {
@@ -838,6 +849,7 @@ export class UserOrderService {
           break;
         case OrderStatus.CANCELED_MANUAL:
         case OrderStatus.CANCELED_TIMEOUT:
+        case OrderStatus.REFUND_ALL_PART:
           result.canceled += count;
           break;
       }
