@@ -5,6 +5,7 @@ import { PermissionModule } from '../../../common/collections-permission/decorat
 
 import { DeptService } from '../service/dept.service';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 
 /***
@@ -34,6 +35,7 @@ export class DeptController {
   }
 
   @ApiOperation({ summary: '查询机构列表' })
+  @UseGuards(PlatformGuard)
   @Post('/getByCondition')
   list(@Body() query):Promise<any> {
     Logger.log(`分页查询接受参数：${JSON.stringify(query)}`);
@@ -44,6 +46,7 @@ export class DeptController {
    * 组织管理-新增组织
    */
    @ApiOperation({ summary: '新增组织' })
+   @UseGuards(PlatformGuard)
    @Post('/add')
    addUser(@Body() addUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
      Logger.log(`新增组织接收参数：${JSON.stringify(addUserDto)}`);
@@ -54,6 +57,7 @@ export class DeptController {
     * 组织管理-编辑组织
     */
    @ApiOperation({ summary: '编辑组织' })
+   @UseGuards(PlatformGuard)
    @Post('/edit')
    updateUser(@Body() updateUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
      Logger.log(`编辑组织接收参数：${JSON.stringify(updateUserDto)}`);
@@ -64,6 +68,7 @@ export class DeptController {
     * 组织管理-删除组织
     */
    @ApiOperation({ summary: '删除组织' })
+   @UseGuards(PlatformGuard)
    @Post('/delete')
    deleteUser(@Body() deleteUserDto: []): Promise<boolean> {
      Logger.log(`删除组织接收参数：${JSON.stringify(deleteUserDto)}`);

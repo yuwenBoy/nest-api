@@ -35,7 +35,7 @@ export class DeliveryAreaController {
     @CurrentUser() userInfo: UserInfoDto,
   ): Promise<PageListVo> {
     Logger.log(`分页查询配送区域接受参数：${JSON.stringify(query)}`);
-    return this.deliveryAreaService.pageQuery(query, userInfo.business_id);
+    return this.deliveryAreaService.pageQuery(query, userInfo);
   }
 
   /**

@@ -1,5 +1,6 @@
 import { Body, Controller,Get,HttpCode,HttpStatus,Logger,Post, Query, UseGuards } from "@nestjs/common";
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { ApiBearerAuth, ApiTags,ApiOperation, ApiOkResponse } from "@nestjs/swagger";
 import { ApiAuth, CurrentUser, PermissionModule } from '../../../common/collections-permission/decorators';
 import { BusinessService } from "../service/business.service";
@@ -29,6 +30,7 @@ export class BusinessController {
       /***
       * 平台审核入驻申请
       */
+      @UseGuards(PlatformGuard)
       @Post('/apply')
       async apply(@Body() dto: CreateMerchantAuditApplicationDto,@CurrentUser() userInfo: UserInfoDto) {
         console.log('平台审核入驻申请参数'+JSON.stringify(dto));
@@ -43,6 +45,7 @@ export class BusinessController {
      @ApiOperation({ summary: '获取商家审核中列表', description: '分页查询商家审核中列表' })
      @ApiOkResponse({ type: PageListVo, description: '分页查询商家审核返回值' })
      @HttpCode(HttpStatus.OK)
+     @UseGuards(PlatformGuard)
      @Post('/getBusinessAuditList')
      getBusinessAuditList(@Body() query): Promise<PageListVo> {
        Logger.log(`分页查询接受参数：${JSON.stringify(query)}`);
@@ -56,6 +59,7 @@ export class BusinessController {
      @SkipLog()
      @ApiOkResponse({ type: PageListVo, description: '获取审核记录列表' })
      @HttpCode(HttpStatus.OK)
+     @UseGuards(PlatformGuard)
      @Post('auditLogList')
      getAuditLogList(@Body() query): Promise<PageListVo> {
        return this.businessService.pageAuditLogQuery(query);

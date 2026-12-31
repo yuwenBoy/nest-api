@@ -8,6 +8,7 @@ import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { RoleModuleService } from '../service/roleModule.service';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 
 /***
@@ -19,7 +20,7 @@ import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 @ApiTags('操作权限管理')
 @ApiBearerAuth()
 @PermissionModule('操作权限管理')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @ApiAuth()
 @Controller('authority')
 export class RoleModuleController {

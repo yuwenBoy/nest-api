@@ -1,9 +1,10 @@
 import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { CurrentUser } from '../../../common/collections-permission/decorators';
 import { AutoProductService } from './auto-product.service';
 
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @Controller('auto-product')
 export class AutoProductController {
   constructor(private readonly autoProductService: AutoProductService) {}

@@ -1,6 +1,7 @@
 import { Body, Controller, HttpCode, HttpStatus, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '../../common/auth/auth.guard';
+import { PlatformGuard } from '../../common/auth/platform.guard';
 import { ApiAuth, CurrentUser, PermissionModule } from '../../common/collections-permission/decorators';
 import { SkipLog } from '../../../common/decorators/skip-log.decorator';
 import { CustomerService } from './customer.service';
@@ -9,7 +10,7 @@ import { CustomerService } from './customer.service';
 @ApiTags('顾客管理')
 @ApiBearerAuth()
 @PermissionModule('顾客管理')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @ApiAuth()
 @Controller('customer')
 export class CustomerController {

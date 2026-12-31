@@ -1,4 +1,18 @@
-import { Body, Controller,Get,Logger,Post, Query, UseGuards,Request } from "@nestjs/common";
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Logger,
+  NotFoundException,
+  Post,
+  Query,
+  UseGuards,
+  Request,
+} from "@nestjs/common";
+import { InjectConnection } from '@nestjs/typeorm';
+import { Connection } from 'typeorm';
 import { AuthGuard } from '../../../common/auth/auth.guard';
 import { ApiBearerAuth, ApiTags,ApiOperation } from "@nestjs/swagger";
 import { ApiAuth, CurrentUser, PermissionModule } from '../../../common/collections-permission/decorators';
@@ -8,6 +22,11 @@ import { ProductService } from "../service/product.service";
 import { ProductEntity } from '../../../../entities/product/product.entity';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 import { AuthStoreFilterGuard } from '../../../common/auth/auth.store.guard';
+import {
+  assertStoreAccess,
+  isPlatformUser,
+  toPositiveInt,
+} from '../../../../utils/store-access';
 
 @ApiTags('产品管理')
 @ApiBearerAuth() // swagger文档设置token
@@ -17,7 +36,39 @@ import { AuthStoreFilterGuard } from '../../../common/auth/auth.store.guard';
 @ApiAuth()
 @Controller('product')
 export class ProductController {
-    constructor(private readonly productService: ProductService) {}
+    constructor(
+        private readonly productService: ProductService,
+        @InjectConnection() private readonly connection: Connection,
+    ) {}
+
+    /** 商家侧批量校验商品是否属于当前商家；平台用户放行 */
+    private async assertProductsAccess(req: any, productIds: any): Promise<void> {
+        const user = req.user;
+        if (isPlatformUser(user)) return;
+        const ids = (Array.isArray(productIds) ? productIds : [productIds])
+            .map((id) => toPositiveInt(id))
+            .filter((id): id is number => id !== null);
+        if (!ids.length) {
+            throw new BadRequestException('缺少商品ID');
+        }
+        const businessId = toPositiveInt(user?.business_id);
+        if (!businessId) {
+            throw new ForbiddenException('用户商家身份无效');
+        }
+        const placeholders = ids.map(() => '?').join(',');
+        const rows = await this.connection.query(
+            `SELECT p.id, s.business_id FROM product p LEFT JOIN store s ON s.id = p.store_id WHERE p.id IN (${placeholders})`,
+            ids,
+        );
+        if (!Array.isArray(rows) || rows.length !== ids.length) {
+            throw new NotFoundException('商品不存在');
+        }
+        for (const row of rows) {
+            if (toPositiveInt(row.business_id) !== businessId) {
+                throw new ForbiddenException('无权操作该商品');
+            }
+        }
+    }
 
     @SkipLog()
     @ApiOperation({ summary: '查询产品列表' })
@@ -48,8 +99,10 @@ export class ProductController {
    @SkipLog()
    @ApiOperation({ summary: '新建产品' })
    @Post('/create')
-   addUser(@Body() params:SaveProductDto, @CurrentUser() userInfo: UserInfoDto): Promise<ProductEntity> {
+   async addUser(@Body() params:SaveProductDto, @Request() req: any, @CurrentUser() userInfo: UserInfoDto): Promise<ProductEntity> {
+     await assertStoreAccess(this.connection, req.user, params.storeId, req.currentStoreId);
      if(params.id>0){
+        await this.assertProductsAccess(req, params.id);
         return this.productService.update(params, userInfo);
      }else{
         return this.productService.create(params, userInfo);
@@ -62,8 +115,9 @@ export class ProductController {
    @SkipLog()
    @ApiOperation({ summary: '根据产品id获取产品信息' })
    @Get('/detail')
-   detail(@Query() params): Promise<any> {
+   async detail(@Query() params, @Request() req: any): Promise<any> {
     Logger.log('根据产品id获取产品信息')
+     await this.assertProductsAccess(req, params.id);
      return this.productService.detail(params.id);
    }
  
@@ -72,7 +126,8 @@ export class ProductController {
     */
    @ApiOperation({ summary: '删除产品' })
    @Post('/delete')
-   deleteUser(@Body() deleteUserDto: []): Promise<boolean> {
+   async deleteUser(@Body() deleteUserDto: any, @Request() req: any): Promise<boolean> {
+     await this.assertProductsAccess(req, deleteUserDto);
      return this.productService.delete(deleteUserDto);
    }
 
@@ -83,7 +138,8 @@ export class ProductController {
     */
    @ApiOperation({summary:'产品上下架更新'})
    @Post('/updateProductStatus')
-   updateProductIsActive(@Body() params):Promise<any>{
+   async updateProductIsActive(@Body() params, @Request() req: any):Promise<any>{
+    await this.assertProductsAccess(req, params && params.ids);
     return this.productService.updateProductInfo(params);
    }
 
@@ -93,8 +149,9 @@ export class ProductController {
    @SkipLog()
    @ApiOperation({ summary: '快捷修改商品名称' })
    @Post('/updateProductName')
-   updateProductName(@Body() params: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
-     return this.productService.updateProductName(params, userInfo);
+   async updateProductName(@Body() params: any, @Request() req: any, @CurrentUser() userInfo: UserInfoDto): Promise<any> {
+    await this.assertProductsAccess(req, params && params.id);
+    return this.productService.updateProductName(params, userInfo);
    }
 
     /**
@@ -104,7 +161,8 @@ export class ProductController {
     */
     @ApiOperation({summary:'批量改分组、描述'})
     @Post('/batch_update_info')
-    batchUpdateInfo(@Body() params):Promise<any>{
+    async batchUpdateInfo(@Body() params, @Request() req: any):Promise<any>{
+      await this.assertProductsAccess(req, params && params.productIds);
       return this.productService.batchUpdateInfo(params);
     }
 

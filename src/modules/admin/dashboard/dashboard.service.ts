@@ -3,6 +3,11 @@ import { DataSource } from 'typeorm';
 import { OrderStatus, OrderStatusText } from '../../../entities/business/order.entity';
 import { getStoreSetupIssues } from '../../../utils/store-setup';
 import { resolveStoreValidity } from '../../../utils/store-validity';
+import {
+  assertStoreAccess,
+  isPlatformUser,
+  toPositiveInt,
+} from '../../../utils/store-access';
 
 /**
  * 商家端 / 系统管理员端首页聚合数据
@@ -370,12 +375,19 @@ export class DashboardService {
   }
 
   private async resolveStoreId(user: any, req: any): Promise<number | null> {
-    const headerStoreId = req?.headers?.['x-store-id'];
-    if (headerStoreId) return Number(headerStoreId);
+    const headerStoreId = toPositiveInt(req?.headers?.['x-store-id']);
+    if (isPlatformUser(user)) {
+      return headerStoreId;
+    }
+    if (headerStoreId) {
+      return await assertStoreAccess(this.dataSource, user, headerStoreId);
+    }
     const stores = (user?.business && user.business.store) || [];
-    if (Number(user?.business_id) && stores.length === 0) return Number(user.business_id);
-    const fallback = stores.find((s: any) => Number(s.isDefault) === 1) || stores[0];
-    return fallback ? Number(fallback.id) : null;
+    const fallback =
+      toPositiveInt(stores.find((s: any) => Number(s.isDefault) === 1)?.id) ||
+      toPositiveInt(stores[0]?.id);
+    if (!fallback) return null;
+    return await assertStoreAccess(this.dataSource, user, fallback);
   }
 
   private getStatusClass(status: number): string {

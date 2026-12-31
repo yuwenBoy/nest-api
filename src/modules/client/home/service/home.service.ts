@@ -567,7 +567,7 @@ export class HomeService {
           name: product.productName,
           img: product.imageUrl,
           desc: product.description,
-          sales: 9999,
+          sales: 0,
           original: specList[0]?.price || 0,
           groupId: productIdToGroupId.get(product.id),
           specList: specList,
@@ -619,6 +619,34 @@ export class HomeService {
     const isOpen =
       Number(store.status) === StoreStatusEnum.ONLINE && todayStatus.isOpen;
 
+    // 真实销量：近 30 天已完成订单（门店订单数 / 商品销售件数），不再虚构固定销量
+    const monthAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    let monthlySales = 0;
+    const productSalesMap = new Map<number, number>();
+    try {
+      const monthlyRows = await this.dataSource.query(
+        'SELECT COUNT(*) AS sales FROM `order` WHERE store_id = ? AND order_status = ? AND created_at >= ?',
+        [Number(storeId), OrderStatus.YIWANCHENG, monthAgo],
+      );
+      monthlySales = Number(monthlyRows?.[0]?.sales || 0);
+      const productRows = await this.dataSource.query(
+        'SELECT i.product_id AS productId, COALESCE(SUM(i.count), 0) AS sales FROM order_item i INNER JOIN `order` o ON o.id = i.order_id WHERE o.store_id = ? AND o.order_status = ? AND o.created_at >= ? GROUP BY i.product_id',
+        [Number(storeId), OrderStatus.YIWANCHENG, monthAgo],
+      );
+      (productRows || []).forEach((row) => {
+        productSalesMap.set(Number(row.productId), Number(row.sales || 0));
+      });
+    } catch (error) {
+      Logger.error(`查询门店销量失败：${JSON.stringify(error)}`);
+    }
+    const categoriesWithSales = (groupWithProducts || []).map((group) => ({
+      ...group,
+      goods: (group.goods || []).map((goods) => ({
+        ...goods,
+        sales: productSalesMap.get(Number(goods.productId)) || 0,
+      })),
+    }));
+
     return {
       storeInfo: {
         id: store.id,
@@ -655,7 +683,7 @@ export class HomeService {
         latitude: store.latitude || '',
         longitude: store.longitude || '',
         status: store.status,
-        monthly_sales: 9999,
+        monthly_sales: monthlySales,
         delivery_time: estimatedTime,
         delivery_fee: minDeliveryFee,
         min_order_amount: minMinOrderAmount,
@@ -679,9 +707,9 @@ export class HomeService {
           estimatedTime: a.estimatedTime,
         })),
       },
-      categories: groupWithProducts,
+      categories: categoriesWithSales,
       isOpen,
-      emptyTip: groupWithProducts.every((g) => g.goods.length === 0) ? '该门店暂无在售商品' : '',
+      emptyTip: categoriesWithSales.every((g) => g.goods.length === 0) ? '该门店暂无在售商品' : '',
     };
   }
 

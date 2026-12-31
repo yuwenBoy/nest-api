@@ -9,6 +9,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import {
   ApiBearerAuth,
   ApiTags,
@@ -46,6 +47,7 @@ export class AuditLogController {
     description: '获取审核记录列表',
   })
   @ApiOkResponse({ type: PageListVo, description: '获取审核记录列表' })
+  @UseGuards(PlatformGuard)
   @HttpCode(HttpStatus.OK)
   @Post('list')
   getAuditLogList(@Body() query): Promise<PageListVo> {
@@ -60,6 +62,7 @@ export class AuditLogController {
 
   @ApiOkResponse({ type: AuditRejectDto, description: '审核驳回' })
   // 审核驳回
+  @UseGuards(PlatformGuard)
   @Post('reject')
   async rejectAuditLog(@Body() dto: AuditRejectDto,@CurrentUser() user:UserInfoDto) {
     if(!user.id){
@@ -69,6 +72,7 @@ export class AuditLogController {
   }
 
   @ApiOkResponse({ description: '批量审核通过' })
+  @UseGuards(PlatformGuard)
   @Post('batchPass')
   async pass(@Body() dto: BatchAuditDto, @CurrentUser() user: UserInfoDto) {
     if (!user.id) {
@@ -79,6 +83,7 @@ export class AuditLogController {
   }
 
   @ApiOkResponse({ description: '批量审核驳回' })
+  @UseGuards(PlatformGuard)
   @Post('batchReject')
   async batchReject(
     @Body() dto: BatchAuditRejectDto,

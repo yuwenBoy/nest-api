@@ -513,9 +513,25 @@ export class StoreService {
     return true;
   }
 
-  // 编辑门店（基础资料直接保存，不改动审核状态；驳回的新增门店走 reapplyBranch）
+  // 编辑门店（已审核门店仅允许直接改联系电话；名称/地址/坐标需下线后走审核；驳回的新增门店走 reapplyBranch）
   async updateStore(storeData: any, userInfo?: UserInfoDto): Promise<any> {
     const store = await this.findOwnedStore(storeData.id || storeData.storeId, userInfo);
+
+    if (
+      [StoreStatusEnum.ONLINE, StoreStatusEnum.AUDIT_APPROVED, StoreStatusEnum.PAUSE].includes(
+        Number(store.status),
+      )
+    ) {
+      const sensitiveFields = [
+        'storeName', 'address', 'detail_address', 'detailAddress',
+        'district_code', 'districtCode', 'latitude', 'longitude',
+      ];
+      if (sensitiveFields.some((key) => storeData[key] !== undefined)) {
+        throw new BadRequestException(
+          '当前门店已通过审核，名称/地址/坐标等资料需先下线再提交修改审核',
+        );
+      }
+    }
 
     const patch: Partial<StoreEntity> = { updatedAt: new Date() };
     if (storeData.storeName !== undefined) {
@@ -622,6 +638,33 @@ export class StoreService {
     const storeId = dto.storeId;
     // 1. 权限校验：用户是否属于该门店的商家
     const store = await this.findOwnedStore(storeId, userInfo);
+
+    // 被驳回的新增门店必须走重新提审，不能借「修改审核」绕过新增审核
+    if (Number(store.status) === StoreStatusEnum.AUDIT_REJECTED) {
+      const rejectedCreate = await this.auditRepo.findOne({
+        where: {
+          targetType: AuditTargetType.STORE_CREATE,
+          targetId: storeId,
+          status: AuditStatusEnum.REJECTED,
+        },
+        order: { id: 'DESC' },
+      });
+      if (rejectedCreate) {
+        throw new BadRequestException('驳回的新增门店请通过「重新提交入驻申请」入口提审');
+      }
+    }
+    // 防止同一门店重复提交待审修改单
+    const pendingModify = await this.auditRepo.findOne({
+      where: {
+        targetType: AuditTargetType.STORE_MODIFY,
+        targetId: storeId,
+        status: AuditStatusEnum.PENDING,
+      },
+    });
+    if (pendingModify) {
+      throw new BadRequestException('该门店已有待审核的修改申请，请勿重复提交');
+    }
+
     const allowModifyStatusList = [
       StoreStatusEnum.OFFLINE, // 已下线
       StoreStatusEnum.PENDING_AUDIT, // 审核中
@@ -1156,8 +1199,12 @@ export class StoreService {
       throw new BadRequestException('请填写下线原因，商家端会展示该原因');
     }
     const store = await this.findOwnedStore(dto?.storeId ?? dto?.id, userInfo);
-    if (Number(store.status) === StoreStatusEnum.FORBIDDEN) {
-      throw new BadRequestException('该门店已永久封禁，无需重复下线');
+    if (
+      [StoreStatusEnum.FORBIDDEN, StoreStatusEnum.PENDING_AUDIT, StoreStatusEnum.AUDIT_REJECTED].includes(
+        Number(store.status),
+      )
+    ) {
+      throw new BadRequestException('该门店处于审核中/驳回状态，不支持平台强制下线');
     }
     store.status = StoreStatusEnum.OFFLINE;
     store.offlineType = OfflineType.PLATFORM;
@@ -1183,6 +1230,21 @@ export class StoreService {
       Number(store.offlineType) !== OfflineType.PLATFORM
     ) {
       throw new BadRequestException('仅「被平台强制下线」的门店支持恢复操作');
+    }
+    const pendingAudit = await this.auditRepo.findOne({
+      where: { targetId: store.id, status: AuditStatusEnum.PENDING },
+    });
+    if (pendingAudit) {
+      throw new BadRequestException('该门店存在待审核申请，请先完成审核再恢复');
+    }
+    const createAudits = await this.auditRepo.find({
+      where: { targetType: AuditTargetType.STORE_CREATE, targetId: store.id },
+    });
+    if (
+      createAudits.length > 0 &&
+      !createAudits.some((a) => Number(a.status) === AuditStatusEnum.APPROVED)
+    ) {
+      throw new BadRequestException('该新增门店尚未审核通过，不能通过平台恢复直接放行');
     }
     store.status = StoreStatusEnum.AUDIT_APPROVED;
     store.offlineType = OfflineType.ACTIVE;

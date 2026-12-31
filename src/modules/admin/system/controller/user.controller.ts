@@ -33,6 +33,7 @@ import { DisabledDto } from '../dto/user/disabled.dto';
 import { UpdateUserPwdDto } from '../dto/user/updateUserPwd.dto';
 import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { FileInterceptor } from '@nestjs/platform-express';
 import * as xlsx  from 'xlsx';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
@@ -60,6 +61,7 @@ export class UserController {
    */
   @ApiOperation({ summary: '查询用户列表', description: '分页查询用户列表' })
   @ApiOkResponse({ type: PageListVo, description: '分页查询用户返回值' })
+  @UseGuards(PlatformGuard)
   @HttpCode(HttpStatus.OK)
   @Post('/getByCondition')
   list(@Body() query,@CurrentUser() userInfo: UserInfoDto): Promise<PageListVo> {
@@ -69,6 +71,7 @@ export class UserController {
   /**
    * 用户管理-新增用户
    */
+  @UseGuards(PlatformGuard)
   @ApiOperation({ summary: '新增用户' })
   @Post('/add')
   addUser(
@@ -79,7 +82,7 @@ export class UserController {
   }
 
   /**
-   * 用户管理-编辑用户
+   * 用户管理-编辑用户（商家/骑手等非平台账号仅可修改本人基本资料）
    */
   @ApiOperation({ summary: '编辑用户' })
   @Post('/edit')
@@ -87,12 +90,16 @@ export class UserController {
     @Body() updateUserDto: [],
     @CurrentUser() userInfo: UserInfoDto,
   ): Promise<boolean> {
+    if (Number(userInfo.userType) !== 1) {
+      return this.UserService.updateSelfProfile(updateUserDto, userInfo);
+    }
     return this.UserService.save(updateUserDto, userInfo.username);
   }
 
   /**
    * 用户管理-删除用户
    */
+  @UseGuards(PlatformGuard)
   @ApiOperation({ summary: '删除用户' })
   @Post('/delete')
   deleteUser(@Body() deleteUserDto: []): Promise<boolean> {
@@ -102,6 +109,7 @@ export class UserController {
   /**
    * 用户管理-设置用户状态
    */
+  @UseGuards(PlatformGuard)
   @ApiOperation({ summary: '设置用户状态' })
   @Post('/UpdateUserDisabled')
   updateDisabledById(
@@ -112,7 +120,7 @@ export class UserController {
   }
 
   /**
-   * 用户管理-修改密码
+   * 用户管理-修改密码（仅修改当前登录账号自己的密码）
    */
   @ApiOperation({ summary: '修改密码' })
   @Post('/updateUserPwd')
@@ -123,6 +131,7 @@ export class UserController {
     return this.UserService.updateUserPwd(updateUserPwdDto, userInfo);
   }
 
+  @UseGuards(PlatformGuard)
   @Post('/import')
   @ApiOperation({ summary: '导入用户' })
   @ApiConsumes('multipart/form-data')
@@ -134,6 +143,7 @@ export class UserController {
     return await this.UserService.import(file, userInfo.username);
   }
 
+  @UseGuards(PlatformGuard)
   @Post('/importTemplate')
   @ApiOperation({ summary: '导入用户模板下载' })
   importTemplate(@Res() res:Response) {
@@ -161,6 +171,7 @@ export class UserController {
      res.status(200).send(excelBuffer);
   }
 
+  @UseGuards(PlatformGuard)
   @ApiOperation({ summary: '导出用户' })
   @Post('/export')
   async exportData(@Res() res:Response,@Body() query,@CurrentUser() userInfo: UserInfoDto): Promise<void> {

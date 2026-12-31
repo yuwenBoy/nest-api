@@ -43,25 +43,30 @@ export class AuthService {
    * @returns 
    */
   public async apiAuth(user:UserInfoDto,method:string,url:string):Promise<boolean>{
-    const  {id } = user;
-    const authRoleIdList:any = await this.userRoleService.getRoleIds(id);
-    if(!authRoleIdList.length){
-        throw new HttpException( `当前账号没有操作:${method} - ${url}的权限`,HttpStatus.OK)
+    const { id } = user;
+    const authRoleIdList: any = await this.userRoleService.getRoleIds(id);
+    if (!authRoleIdList.length) {
+      throw new HttpException(`当前账号没有操作:${method} - ${url}的权限`, HttpStatus.FORBIDDEN);
     }
-    let roleIds = authRoleIdList.map((item)=> item.role_id)
+    const roleIds = authRoleIdList.map((item) => item.role_id);
     const moduleList = await this.roleModuleService.getModuleIds(roleIds.toString());
-    // console.log('moduleList'+JSON.stringify(moduleList));
-
-    // const moduleIds = moduleList.map((item)=> item.t_module_id);
-
-    // const 
-
-    const formatUrl = this.formatUrl(method,url);
-    // 模块表新增url接口 如果请求和数据库相同有权限，否则没有权限
-    const isExist = true;
-    if(isExist){
-        return true;
+    // t_module.permission 目前存的是按钮权限码（如 user:add），并非接口 URL，
+    // 因此这里先做「必须有角色且至少有一个授权模块」的兜底校验，平台专属路径再按用户类型拦截。
+    // 待权限表补齐 URL/权限码映射后，可将 formatUrl 结果与模块权限做精确比对。
+    if (!moduleList || !moduleList.length) {
+      throw new HttpException(`当前账号没有操作:${method} - ${url}的权限`, HttpStatus.FORBIDDEN);
     }
+    const formatUrl = this.formatUrl(method, url);
+    const pathOnly = formatUrl.split('?')[0].replace(/^\/?(basic-api\/)?/, '');
+    // 商家端新增员工、加载菜单等会读取这些公共字典/菜单接口，先放行
+    if (/^(dept\/(getDeptAll|getDeptTree)|position\/getPositionByDeptId|module\/getMenuAll|role\/getRoleAll)(\/|$)/.test(pathOnly)) {
+      return true;
+    }
+    const isPlatformPath = /^(auditLog|business\/(apply|getBusinessAuditList|auditLogList)|platform[/-]?order|role|module|dept|position|roleModule|backup|auto-product|customer)(\/|$)/.test(pathOnly);
+    if (isPlatformPath && Number(user.userType) !== 1) {
+      throw new HttpException('仅平台管理员可访问该接口', HttpStatus.FORBIDDEN);
+    }
+    return true;
   }
 
   private formatUrl(method: string, url: string): string {
@@ -92,8 +97,19 @@ export class AuthService {
     };
   }
 
+  /** 刷新 token：只按已验签身份从数据库取最新用户信息，忽略客户端传入的请求体 */
   async updateToken(user: UserInfoDto): Promise<any> {
-    return this.genToken(user);
+    const fresh = await this.userService.getUserById(user?.id);
+    if (!fresh) {
+      throw new HttpException('用户不存在或已禁用', HttpStatus.UNAUTHORIZED);
+    }
+    const payload = {
+      username: fresh.username,
+      id: fresh.id,
+      business_id: fresh.business_id,
+      userType: fresh.userType,
+    };
+    return this.genToken(payload);
   }
 
   async logout(): Promise<void> {

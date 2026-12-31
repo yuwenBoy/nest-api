@@ -8,6 +8,7 @@ import { PageListVo } from '../../../common/page/pageList';
 import { PositionService } from '../service/position.service';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 
 /***
@@ -33,6 +34,7 @@ export class PositionController {
   }
 
   @ApiOperation({ summary: '职位管理：查询分页列表' })
+  @UseGuards(PlatformGuard)
   @Post('/getByCondition')
   list(@Body() query):Promise<PageListVo> {
     Logger.log(`【职位管理：查询分页列表】接受参数：${JSON.stringify(query)}`);
@@ -43,6 +45,7 @@ export class PositionController {
    * 职位管理-新增职位
    */
    @ApiOperation({ summary: '新增职位' })
+   @UseGuards(PlatformGuard)
    @ApiBearerAuth() // swagger文档设置token
    @Post('/add')
    addUser(@Body() addUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
@@ -54,6 +57,7 @@ export class PositionController {
     * 职位管理-编辑职位
     */
    @ApiOperation({ summary: '编辑职位' })
+   @UseGuards(PlatformGuard)
    @ApiBearerAuth() // swagger文档设置token
    @Post('/edit')
    updateUser(@Body() updateUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
@@ -64,6 +68,7 @@ export class PositionController {
    /**
     * 职位管理-删除职位
     */
+   @UseGuards(PlatformGuard)
    @Post('/delete')
    deleteUser(@Body() deleteUserDto: []): Promise<boolean> {
      Logger.log(`删除职位接收参数：${JSON.stringify(deleteUserDto)}`);

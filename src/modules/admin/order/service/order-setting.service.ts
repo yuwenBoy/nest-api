@@ -168,17 +168,23 @@ export class OrderSettingService implements OnModuleInit, OnModuleDestroy {
     return await this.tick(user);
   }
 
-  /** 校验商家账号只能读写自己门店的设置 */
+  /** 校验商家账号只能读写自己门店的设置（身份缺失一律拒绝） */
   async assertStoreAccess(user: any, storeId: number): Promise<void> {
     if (Number(user?.userType) === 1) return;
     const businessId = Number(user?.business_id);
-    if (!businessId) return;
+    if (!Number.isSafeInteger(businessId) || businessId <= 0) {
+      throw new ForbiddenException('用户商家身份无效');
+    }
+    const target = Number(storeId);
+    if (!Number.isSafeInteger(target) || target <= 0) {
+      throw new ForbiddenException('无权操作该门店的订单设置');
+    }
     const rows: { id: number }[] = await this.dataSource.query(
       'SELECT id FROM store WHERE business_id = ?',
       [businessId],
     );
     const allowed = rows.map((r) => Number(r.id));
-    if (!allowed.includes(Number(storeId))) {
+    if (!allowed.includes(target)) {
       throw new ForbiddenException('无权操作该门店的订单设置');
     }
   }

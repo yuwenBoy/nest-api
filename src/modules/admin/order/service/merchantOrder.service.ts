@@ -28,6 +28,13 @@ export class MerchantOrderService {
     status?: number | number[],
     page = 1,
     pageSize = 20,
+    filters?: {
+      orderNo?: string;
+      customerName?: string;
+      customerPhone?: string;
+      startDate?: string;
+      endDate?: string;
+    },
   ) {
     // 1. 先查询订单列表（不带 items）
     const query = this.orderRepo
@@ -41,6 +48,36 @@ export class MerchantOrderService {
         query.andWhere('order.order_status = :status', { status: statusArray[0] });
       } else {
         query.andWhere('order.order_status IN (:...statuses)', { statuses: statusArray });
+      }
+    }
+
+    if (filters) {
+      if (filters.orderNo && filters.orderNo.trim()) {
+        query.andWhere('order.order_no LIKE :orderNo', {
+          orderNo: `%${filters.orderNo.trim()}%`,
+        });
+      }
+      if (filters.customerName && filters.customerName.trim()) {
+        query.andWhere('order.address_name LIKE :customerName', {
+          customerName: `%${filters.customerName.trim()}%`,
+        });
+      }
+      if (filters.customerPhone && filters.customerPhone.trim()) {
+        query.andWhere('order.address_phone LIKE :customerPhone', {
+          customerPhone: `%${filters.customerPhone.trim()}%`,
+        });
+      }
+      if (filters.startDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.startDate)) {
+        query.andWhere('order.created_at >= :startDate', {
+          startDate: `${filters.startDate} 00:00:00`,
+        });
+      }
+      if (filters.endDate && /^\d{4}-\d{2}-\d{2}$/.test(filters.endDate)) {
+        const nextDay = new Date(`${filters.endDate}T00:00:00Z`);
+        nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+        query.andWhere('order.created_at < :endExclusive', {
+          endExclusive: `${nextDay.toISOString().slice(0, 10)} 00:00:00`,
+        });
       }
     }
 

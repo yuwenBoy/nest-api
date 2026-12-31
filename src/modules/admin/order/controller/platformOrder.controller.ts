@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import {
   ApiAuth,
   CurrentUser,
@@ -20,7 +21,7 @@ import { PlatformOrderService } from '../service/platformOrder.service';
 @ApiTags('平台订单管理')
 @ApiBearerAuth()
 @PermissionModule('平台订单')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @ApiAuth()
 @Controller('platform/order')
 export class PlatformOrderController {

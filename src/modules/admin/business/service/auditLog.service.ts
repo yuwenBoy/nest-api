@@ -675,6 +675,18 @@ export class AuditLogService {
         if (business) {
           business.status = BusinessStatusEnum.REJECTED;
           await queryRunner.manager.save(BusinessEntity, business);
+          // 同步待审首店，避免商家/门店状态长期不一致
+          const pendingStores = await queryRunner.manager.find(StoreEntity, {
+            where: {
+              business_id: business.id,
+              status: StoreStatusEnum.PENDING_AUDIT,
+            },
+          });
+          for (const store of pendingStores) {
+            store.status = StoreStatusEnum.AUDIT_REJECTED;
+            store.syncOnlineStatus();
+            await queryRunner.manager.save(StoreEntity, store);
+          }
           targetInfo = {
             businessId: business.id,
             businessStatus: business.status,

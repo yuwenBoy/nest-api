@@ -7,6 +7,7 @@ import { UserRoleService } from '../service/userRole.service';
 
 import { ModuleService } from '../service/module.service';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
@@ -50,6 +51,7 @@ export class ModuleController {
   }
 
   @ApiOperation({ summary: '获取系统全部资源' })
+  @UseGuards(PlatformGuard)
   @ApiAuth()
   @Get('/getModuleList')
   async getModuleList(@Request() req) {
@@ -58,6 +60,7 @@ export class ModuleController {
 
   
   @ApiOperation({ summary: '查询权限资源' })
+  @UseGuards(PlatformGuard)
   @ApiAuth()
   @Get('/findByRoleId')
   async findByRoleId(@Query() query) {
@@ -66,6 +69,7 @@ export class ModuleController {
   }
 
   @ApiOperation({ summary: '查询所有机构' })
+  @UseGuards(PlatformGuard)
   @ApiAuth()
   @Get('/getModuleTreeAll')
   getModuleTreeAll(@CurrentUser() userInfo:UserInfoDto):Promise<any> {
@@ -73,6 +77,7 @@ export class ModuleController {
   }
   
   @ApiOperation({ summary: '查询资源列表' })
+  @UseGuards(PlatformGuard)
   @ApiAuth()
   @Post('/getByCondition')
   list(@Body() query):Promise<any> {
@@ -85,6 +90,7 @@ export class ModuleController {
    * 资源管理-新增资源
    */
    @ApiOperation({ summary: '新增资源' })
+   @UseGuards(PlatformGuard)
    @ApiAuth()
    @Post('/add')
    addUser(@Body() addUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
@@ -96,6 +102,7 @@ export class ModuleController {
     * 资源管理-编辑资源
     */
    @ApiOperation({ summary: '编辑资源' })
+   @UseGuards(PlatformGuard)
    @ApiAuth()
    @Post('/edit')
    updateUser(@Body() updateUserDto: [],@CurrentUser() userInfo): Promise<boolean> {
@@ -107,6 +114,7 @@ export class ModuleController {
     * 资源管理-删除资源
     */
    @ApiOperation({ summary: '删除资源' })
+   @UseGuards(PlatformGuard)
    @ApiAuth()
    @Post('/delete')
    deleteUser(@Body() deleteUserDto: []): Promise<boolean> {

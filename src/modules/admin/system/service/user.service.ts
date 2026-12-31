@@ -1,4 +1,10 @@
-import { HttpException, HttpStatus, Injectable, Logger } from '@nestjs/common';
+import {
+  ForbiddenException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+} from '@nestjs/common';
 import { InjectEntityManager, InjectRepository } from '@nestjs/typeorm';
 import { DeptEntity } from '../../../../entities/admin/dept.entity';
 import { PositionEntity } from '../../../../entities/admin/position.entity';
@@ -17,6 +23,7 @@ import { BusinessEntity } from '../../../../entities/business/business.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { UserTypeEnum } from '../../../../enum/admin_enum';
+import { assertStoreAccess, toPositiveInt } from '../../../../utils/store-access';
 
 @Injectable()
 export class UserService {
@@ -217,6 +224,30 @@ export class UserService {
   }
 
   /**
+   * 非平台账号修改本人基本资料（只允许安全字段，且只能改自己）
+   */
+  async updateSelfProfile(parameter: any, userInfo: UserInfoDto): Promise<any> {
+    try {
+      const allowed = ['username', 'cname', 'nick_name', 'phone', 'email', 'sex', 'avatar', 'birthday'];
+      const patch: any = {};
+      allowed.forEach((key) => {
+        if (parameter && parameter[key] !== undefined) {
+          patch[key] = parameter[key];
+        }
+      });
+      if (!Object.keys(patch).length) {
+        return '没有可更新的内容';
+      }
+      patch.update_by = userInfo.username;
+      const result = await this.userRepository.update({ id: userInfo.id }, patch);
+      return result.affected ? true : false;
+    } catch (error) {
+      Logger.error(`【修改个人信息】请求失败：${JSON.stringify(error)}`);
+      return '修改个人信息失败，原因：' + error;
+    }
+  }
+
+  /**
    * 新增|编辑 用户
    * @param parameter 参数
    * @returns 布尔类型
@@ -300,8 +331,24 @@ export class UserService {
    *
    * 获取即时通讯联系人列表
    */
-  async getChatContactList(currentUser: any, type: string, storeId?: number): Promise<any[]> {
-    let currentUserId = currentUser.id;
+  async getChatContactList(currentUser: any, type: string, storeId?: number | string): Promise<any[]> {
+    const currentUserId = Number(currentUser?.id);
+    if (!Number.isSafeInteger(currentUserId) || currentUserId <= 0) {
+      throw new ForbiddenException('用户身份无效');
+    }
+    // storeId 直接拼入原生 SQL，必须规范化并校验门店归属，防止注入和跨店查询
+    if (storeId !== undefined && storeId !== null && storeId !== '') {
+      const safeStoreId = toPositiveInt(storeId);
+      if (!safeStoreId) {
+        throw new ForbiddenException('无权访问该门店');
+      }
+      await assertStoreAccess(
+        this.userRepository.manager.connection,
+        currentUser,
+        safeStoreId,
+      );
+      storeId = safeStoreId;
+    }
     let currentUserType = currentUser.userType;
     let platformUserId = 200; // 商家端平台用户ID，默认值
     let whereCondition: string;

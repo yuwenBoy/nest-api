@@ -35,7 +35,7 @@ export class SpecialHoursController {
     @CurrentUser() userInfo: UserInfoDto,
   ): Promise<PageListVo> {
     Logger.log(`分页查询特殊营业时间接受参数：${JSON.stringify(query)}`);
-    return this.specialHoursService.pageQuery(query, userInfo.business_id);
+    return this.specialHoursService.pageQuery(query, userInfo);
   }
 
   /**

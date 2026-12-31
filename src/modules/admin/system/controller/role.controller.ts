@@ -17,6 +17,7 @@ import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { UserRoleDto } from '../dto/userRole.dto';
 import { RoleService } from '../service/role.service';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { ApiAuth } from '../../../common/collections-permission/decorators/api.auth';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 // import { Transaction, TransactionManager, EntityManager } from 'typeorm';// 开启事务
@@ -30,7 +31,7 @@ import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 @ApiTags('角色管理')
 @ApiBearerAuth() // swagger文档设置token
 @PermissionModule('用户管理')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @ApiAuth()
 @Controller('role')
 export class RoleController {

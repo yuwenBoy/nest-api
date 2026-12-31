@@ -30,7 +30,7 @@ export class EmployeeController {
      @Post('/getByCondition')
      pageQuery(@Body() query,@CurrentUser() userInfo: UserInfoDto): Promise<PageListVo> {
        Logger.log(`分页查询接受参数：${JSON.stringify(query)}`);
-       return this.employeeService.pageQuery(query,userInfo.business_id);
+       return this.employeeService.pageQuery(query, userInfo);
    }
       
    /**

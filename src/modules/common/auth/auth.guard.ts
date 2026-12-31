@@ -74,6 +74,8 @@ export class AuthGuard implements CanActivate {
           );
         }
       } catch (e) {
+        // 权限校验抛出的 403 等 HttpException 原样返回，避免被统一改写成 401
+        if (e instanceof HttpException) throw e;
         throw new HttpException(
           'token已过期,请先登录',
           HttpStatus.UNAUTHORIZED,

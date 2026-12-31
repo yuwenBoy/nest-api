@@ -1,5 +1,6 @@
 import { Body, Controller,Get,HttpCode,HttpStatus,Logger,Param,Post, Query, UseGuards } from "@nestjs/common";
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { ApiBearerAuth, ApiTags,ApiOperation, ApiOkResponse } from "@nestjs/swagger";
 import { ApiAuth, CurrentUser, PermissionModule } from '../../../common/collections-permission/decorators';
 import { PageListVo } from '../../../common/page/pageList';
@@ -207,6 +208,7 @@ export class StoreController {
   }
 
   // 平台强制下线门店
+  @UseGuards(PlatformGuard)
   @Post('platform-offline')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '平台强制下线门店', description: '仅平台管理员可操作，需填写原因' })
@@ -215,6 +217,7 @@ export class StoreController {
   }
 
   // 平台恢复被强制下线的门店（回到待上线）
+  @UseGuards(PlatformGuard)
   @Post('platform-restore')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: '平台恢复门店', description: '将平台强制下线的门店恢复为待上线' })

@@ -32,6 +32,7 @@ import { ConfigService } from '@nestjs/config';
 import { UserRoleEntity } from '../../../../entities/admin/t_user_role.entity';
 import { EmailService } from '../../../common/services/email/email.service';
 import { compareSync, hashSync } from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { UserTypeEnum } from '../../../../enum/admin_enum';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { AuditLogEntity } from '../../../../entities/business/audit_log.entity';
@@ -467,15 +468,15 @@ export class BusinessService {
     status: 'success' | 'error',
     account: string,
     reason?: string,
+    initialPassword?: string,
   ): Promise<void> {
     if (!email) {
       throw new Error('商家邮箱未定义，无法发送通知');
     }
     const subject = status === 'success' ? '审核通过通知' : '审核失败通知';
-    const password = this.config.get<string>('business.initialPassword');
     const text =
       status === 'success'
-        ? `尊敬的商家，您的入驻申请已通过审核。账号为：${account}，初始密码为：${password}。请尽快登录系统进行操作。`
+        ? `尊敬的商家，您的入驻申请已通过审核。账号为：${account}，初始密码为：${initialPassword}。请尽快登录系统并及时修改密码。`
         : `尊敬的商家，您的入驻申请未通过审核。原因：${reason}。如有疑问，请联系平台客服。`;
     await this.emailService.sendMail(email, subject, text);
   }
@@ -493,11 +494,33 @@ export class BusinessService {
       BusinessEntity,
       { where: { id: audit.targetId } },
     );
-    const password = this.config.get<string>('business.initialPassword');
+    // 幂等保护：同一商家只能生成一次入驻账号
+    const existUser = await transactionalEntityManager.findOne(UserEntity, {
+      where: { business_id: merchant.id, userType: UserTypeEnum.BUSINESSUSER },
+    });
+    if (existUser) {
+      throw new BadRequestException('该商家已存在登录账号，请勿重复审核通过');
+    }
+    // 生成一次性随机初始密码，不再使用全平台统一固定口令
+    const password = `${randomBytes(4).toString('hex')}Aa1!`;
     const roleId = this.config.get<string>('business.roleId');
     const deptId = this.config.get<string>('business.deptId');
     const positionId = this.config.get<string>('business.positionId');
-    const transformAccount = 'M' + Date.now().toString().substr(7);
+    // 生成唯一商家账号，避免毫秒截取碰撞
+    let transformAccount = '';
+    for (let i = 0; i < 5; i++) {
+      const candidate = `M${Date.now().toString().slice(-6)}${randomBytes(2).toString('hex').toUpperCase()}`;
+      const exists = await transactionalEntityManager.findOne(UserEntity, {
+        where: { username: candidate },
+      });
+      if (!exists) {
+        transformAccount = candidate;
+        break;
+      }
+    }
+    if (!transformAccount) {
+      throw new BadRequestException('生成商家登录账号失败，请重试');
+    }
     const transformPass = hashSync(password, 11);
 
     // 新增商户收款账户信息表
@@ -538,14 +561,19 @@ export class BusinessService {
     merchant.status = BusinessStatusEnum.ACTIVE;
     await transactionalEntityManager.save(merchant);
 
-    // 更新门店状态（审核通过时门店置为审核通过待上线）
+    // 更新门店状态：仅把待审/驳回门店置为审核通过，保留平台强制下线等状态
     const stores = await transactionalEntityManager.find(StoreEntity, {
       where: { business_id: merchant.id },
     });
     for (const store of stores) {
-      store.status = StoreStatusEnum.AUDIT_APPROVED;
-      store.syncOnlineStatus();
-      await transactionalEntityManager.save(store);
+      if (
+        Number(store.status) === StoreStatusEnum.PENDING_AUDIT ||
+        Number(store.status) === StoreStatusEnum.AUDIT_REJECTED
+      ) {
+        store.status = StoreStatusEnum.AUDIT_APPROVED;
+        store.syncOnlineStatus();
+        await transactionalEntityManager.save(store);
+      }
     }
 
     // 邮件通知尽力而为，失败不阻断审核
@@ -554,6 +582,8 @@ export class BusinessService {
         merchant.email,
         'success',
         transformAccount,
+        undefined,
+        password,
       );
     } catch (error) {
       Logger.warn(`商家入驻审核通过邮件发送失败：${error.message}`);
@@ -575,12 +605,26 @@ export class BusinessService {
     return this.merchantRepository.manager.transaction(
       async (transactionalEntityManager) => {
         try {
-          // 查询审核记录（使用统一的审核日志表）
-          const audit = await this.auditLogRepository.findOneOrFail({
-            where: { id: parseInt(dto.id) },
-          });
+          // 查询审核记录（使用统一的审核日志表），严格校验状态与目标类型
+          const auditId = Number(dto?.id);
+          if (!Number.isInteger(auditId) || auditId <= 0) {
+            throw new BadRequestException('审核记录ID无效');
+          }
+          const audit = await transactionalEntityManager.findOne(
+            AuditLogEntity,
+            { where: { id: auditId } },
+          );
+          if (!audit) {
+            throw new NotFoundException('审核记录不存在');
+          }
+          if (Number(audit.status) !== AuditStatusEnum.PENDING) {
+            throw new BadRequestException('只能审核【待审核】的记录');
+          }
+          if (Number(audit.targetType) !== AuditTargetType.BUSINESS) {
+            throw new BadRequestException('该审核记录不是商家入驻申请');
+          }
 
-          const approved = parseInt(dto.status) === 1;
+          const approved = parseInt(dto.status, 10) === 1;
 
           if (approved) {
             // 审核通过：创建账号并激活商家
@@ -591,9 +635,10 @@ export class BusinessService {
             );
           } else {
             // 查询商家信息
-            const merchant = await this.merchantRepository.findOneOrFail({
-              where: { id: audit.targetId },
-            });
+            const merchant = await transactionalEntityManager.findOneOrFail(
+              BusinessEntity,
+              { where: { id: audit.targetId } },
+            );
             // 发送邮件通知通知审核失败
             try {
               await this.sendAuditNotification(
@@ -605,9 +650,17 @@ export class BusinessService {
             } catch (error) {
               Logger.warn(`商家入驻审核驳回邮件发送失败：${error.message}`);
             }
-            // 审核拒绝时更新商家状态为 REJECTED
+            // 审核拒绝时更新商家状态为 REJECTED，并同步待审首店
             merchant.status = BusinessStatusEnum.REJECTED;
             await transactionalEntityManager.save(merchant);
+            const pendingStores = await transactionalEntityManager.find(StoreEntity, {
+              where: { business_id: merchant.id, status: StoreStatusEnum.PENDING_AUDIT },
+            });
+            for (const store of pendingStores) {
+              store.status = StoreStatusEnum.AUDIT_REJECTED;
+              store.syncOnlineStatus();
+              await transactionalEntityManager.save(store);
+            }
           }
 
           // 更新审核记录（使用统一的审核日志表）
@@ -622,8 +675,8 @@ export class BusinessService {
           });
           return await transactionalEntityManager.save(auditLog);
         } catch (error) {
-          console.error('审核失败', error);
-          throw new Error('审核失败');
+          Logger.error(`商家入驻审核失败：${error && error.message}`);
+          throw error;
         }
       },
     );

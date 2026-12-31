@@ -1,4 +1,5 @@
 import {
+  ForbiddenException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -10,6 +11,7 @@ import { PageListVo } from '../../../common/page/pageList';
 import { StoreSpecialHoursEntity } from '../../../../entities/store/store_special_hours.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { UserInfoDto } from '../../system/dto/user/userInfo.dto';
+import { isPlatformUser, toPositiveInt } from '../../../../utils/store-access';
 
 @Injectable()
 export class SpecialHoursService {
@@ -21,20 +23,28 @@ export class SpecialHoursService {
   ) {}
 
   /**
-   * 校验门店归属：storeId 必须属于当前登录商家的 business_id
+   * 校验门店归属：平台按 ID 校验存在性；商家必须属于其 business_id（fail-closed）
    */
   private async validateStoreOwner(
     storeId: number,
     businessId: number,
+    isPlatform = false,
   ): Promise<StoreEntity> {
-    if (!storeId) {
-      throw new HttpException('门店ID不能为空', HttpStatus.BAD_REQUEST);
+    const target = toPositiveInt(storeId);
+    if (!target) {
+      throw new ForbiddenException('门店ID无效');
     }
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId, business_id: businessId },
-    });
+    const where: any = { id: target };
+    if (!isPlatform) {
+      const bid = toPositiveInt(businessId);
+      if (!bid) {
+        throw new ForbiddenException('用户商家身份无效');
+      }
+      where.business_id = bid;
+    }
+    const store = await this.storeRepository.findOne({ where });
     if (!store) {
-      throw new HttpException('门店不存在或无权操作', HttpStatus.FORBIDDEN);
+      throw new ForbiddenException('门店不存在或无权操作');
     }
     return store;
   }
@@ -47,15 +57,31 @@ export class SpecialHoursService {
    */
   async pageQuery(
     parameter: any,
-    businessId: number,
+    userInfo: UserInfoDto,
   ): Promise<PageListVo> {
+    const isPlatform = isPlatformUser(userInfo);
+    const businessId = isPlatform ? null : toPositiveInt(userInfo?.business_id);
+    if (!isPlatform && !businessId) {
+      throw new ForbiddenException('用户商家身份无效');
+    }
+    // 商家按 storeId 查询前必须先校验归属，防止越权读取其它商户特殊营业时间
+    let requestedStoreId: number | null = null;
+    if (parameter.storeId !== undefined && parameter.storeId !== null && parameter.storeId !== '') {
+      requestedStoreId = toPositiveInt(parameter.storeId);
+      if (!requestedStoreId) {
+        throw new ForbiddenException('门店ID无效');
+      }
+      if (!isPlatform) {
+        await this.validateStoreOwner(requestedStoreId, businessId, false);
+      }
+    }
     try {
       const [pageIndex, pageSize] = [parameter.page || 1, parameter.size || 10];
 
       // 查询门店列表（管理员查所有门店，商家查自己的门店）
       const storeMap = new Map<number, string>();
       let storeIds: number[] = [];
-      if (businessId) {
+      if (!isPlatform) {
         // 商家：查自己的门店
         const stores = await this.storeRepository.find({
           where: { business_id: businessId },
@@ -75,13 +101,17 @@ export class SpecialHoursService {
         .createQueryBuilder('sh')
         .where(
           new Brackets((qb) => {
-            if (parameter.storeId) {
+            if (requestedStoreId) {
               qb.andWhere('sh.store_id = :storeId', {
-                storeId: parameter.storeId,
+                storeId: requestedStoreId,
               });
-            } else if (storeIds.length > 0 && businessId) {
+            } else if (!isPlatform) {
               // 商家不传 storeId 时，只查自己的门店
-              qb.andWhere('sh.store_id IN (:...storeIds)', { storeIds });
+              if (storeIds.length > 0) {
+                qb.andWhere('sh.store_id IN (:...storeIds)', { storeIds });
+              } else {
+                qb.andWhere('1 = 0');
+              }
             }
             // 管理员不传 storeId 时，查所有（不加门店过滤条件）
             if (parameter.specialDate) {
@@ -131,7 +161,7 @@ export class SpecialHoursService {
    */
   async create(data: any, userInfo: UserInfoDto): Promise<any> {
     try {
-      await this.validateStoreOwner(data.storeId, userInfo.business_id);
+      await this.validateStoreOwner(data.storeId, userInfo.business_id, isPlatformUser(userInfo));
 
       // 同一门店同一日期只能有一条记录
       const exist = await this.specialHoursRepository.findOne({
@@ -173,7 +203,7 @@ export class SpecialHoursService {
       if (!exist) {
         throw new HttpException('记录不存在', HttpStatus.NOT_FOUND);
       }
-      await this.validateStoreOwner(exist.storeId, userInfo.business_id);
+      await this.validateStoreOwner(exist.storeId, userInfo.business_id, isPlatformUser(userInfo));
 
       // 日期变更时校验唯一性
       if (data.specialDate && data.specialDate !== exist.specialDate) {
@@ -220,7 +250,7 @@ export class SpecialHoursService {
           where: { id },
         });
         if (!record) continue;
-        await this.validateStoreOwner(record.storeId, userInfo.business_id);
+        await this.validateStoreOwner(record.storeId, userInfo.business_id, isPlatformUser(userInfo));
       }
 
       const result = await this.specialHoursRepository.delete(idList);

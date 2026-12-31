@@ -1,10 +1,11 @@
 import { Body, Controller, HttpCode, HttpStatus, Post, Res, UseGuards } from '@nestjs/common';
 import { Response } from 'express';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { PlatformGuard } from '../../../common/auth/platform.guard';
 import { CurrentUser } from '../../../common/collections-permission/decorators';
 import { BackupService } from './backup.service';
 
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, PlatformGuard)
 @Controller('backup')
 export class BackupController {
   constructor(private readonly backupService: BackupService) {}

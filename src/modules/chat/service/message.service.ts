@@ -151,12 +151,8 @@ export class MessageService {
   /**
    * 获取私聊历史（包含用户名）
    */
-  async getPrivateHistory(userId1: number, userId2: number, page: number = 1) {
-    console.log(
-      `🔍 查询私聊历史: userId1=${userId1}, userId2=${userId2}, page=${page}`,
-    );
-
-    const take = 20;
+  async getPrivateHistory(userId1: number, userId2: number, page: number = 1, pageSize: number = 20) {
+    const take = Math.min(Math.max(Number(pageSize) || 20, 1), 50);
     const skip = (page - 1) * take;
 
     // 1. 先查询消息

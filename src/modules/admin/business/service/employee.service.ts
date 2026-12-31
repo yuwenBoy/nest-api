@@ -31,7 +31,7 @@ export class EmployeeService {
          * @param parameter 查询条件
          * @returns list
          */
-      async pageQuery(parameter: any,store_id:number): Promise<PageListVo> {
+      async pageQuery(parameter: any, userInfo: UserInfoDto): Promise<PageListVo> {
         try {
          const [pageIndex, pageSize] = [parameter.page, parameter.size];
               let qb = await this.employeeRepository
@@ -48,9 +48,6 @@ export class EmployeeService {
                     'employee.user_id=user.id',
                   ).where(
                   new Brackets((qb) => {
-                    // if (store_id) {
-                    //     qb.andWhere('store.id = :store_id', { store_id });
-                    //   }
                       if (parameter.storeName) {
                         qb.andWhere('store.store_name LIKE :storeName', {
                             storeName: `%${parameter.storeName}%`,
@@ -62,11 +59,20 @@ export class EmployeeService {
                         });
                       }
                   }),
-                )
-                // .orderBy(`business.created_at`, 'DESC')
-                .skip((pageIndex - 1) * Number(pageSize))
-                .take(pageSize);
-        
+                );
+              // 商家账号只能看到自己所属商家的员工
+              if (Number(userInfo?.userType) !== 1) {
+                const businessId = Number(userInfo?.business_id);
+                if (!Number.isSafeInteger(businessId) || businessId <= 0) {
+                  throw new HttpException('用户商家身份无效', HttpStatus.FORBIDDEN);
+                }
+                qb.andWhere('store.business_id = :businessId', { businessId });
+                if (parameter.storeId) {
+                  qb.andWhere('store.id = :storeId', { storeId: Number(parameter.storeId) });
+                }
+              }
+              qb.skip((pageIndex - 1) * Number(pageSize)).take(pageSize);
+
               const [data, count] = await qb.getManyAndCount();
         
               return {
@@ -78,13 +84,27 @@ export class EmployeeService {
               };
         } catch (error) {
           Logger.error(`查询分页列表失败，原因：${JSON.stringify(error)}`);
+          if (error instanceof HttpException) throw error;
           throw new HttpException('查询分页列表失败', HttpStatus.INTERNAL_SERVER_ERROR);
         }
       }
 
 
-  // 新增
+   // 新增
    async create(employeeData: Partial<any>,userInfo:UserInfoDto): Promise<EmployeeEntity> {
+    if (Number(userInfo?.userType) !== 1) {
+      const storeId = Number(employeeData?.store?.id);
+      const businessId = Number(userInfo?.business_id);
+      if (!Number.isSafeInteger(businessId) || businessId <= 0 || !Number.isSafeInteger(storeId) || storeId <= 0) {
+        throw new HttpException('门店不存在或无权操作', HttpStatus.FORBIDDEN);
+      }
+      const store = await this.employeeRepository.manager
+        .getRepository(StoreEntity)
+        .findOne({ where: { id: storeId, business_id: businessId } });
+      if (!store) {
+        throw new HttpException('门店不存在或无权操作', HttpStatus.FORBIDDEN);
+      }
+    }
     return this.employeeRepository.manager.transaction(async (entityManager) => {
 
         const password = this.config.get<string>('user.initialPassword');

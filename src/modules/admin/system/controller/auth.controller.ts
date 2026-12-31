@@ -1,4 +1,4 @@
-import { Controller, Post, Get, UseGuards, Request } from '@nestjs/common';
+import { Controller, Post, Get, UseGuards, Request, HttpException, HttpStatus } from '@nestjs/common';
 import { Body, Req, Res, Session } from '@nestjs/common/decorators';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../service/auth.service';
@@ -6,6 +6,7 @@ import { LocalAuthGuard } from '../auth/local.auth.guard';
 import { Captcha } from '../../../common/services/tools/Captcha';
 import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { AuthGuard } from '../../../common/auth/auth.guard';
+import { CurrentUser } from '../../../common/collections-permission/decorators';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 
 @ApiTags('用户身份认证登录(jwt鉴权)')
@@ -18,10 +19,29 @@ export class AuthController {
   // 1.先进行登录验证，执行local.strategy.ts 文件中的calidate方法
   @UseGuards(LocalAuthGuard) // 无需token验证
   @Post('/login')
-  async login(@Request() req) {
-    // console.log('接收参数');
-    console.log('接受参数' + req);
-    // 4.验证通过以后执行这个函数
+  async login(@Request() req, @Body() body: any) {
+    // 1=平台管理员登录，2=商家登录；后端按入口校验账号身份，避免跨端登录
+    const clientType = Number(body && body.clientType);
+    const userType = Number(req.user && req.user.userType);
+    if (clientType !== 1 && clientType !== 2) {
+      throw new HttpException('登录入口类型无效，请重新选择登录身份', HttpStatus.OK);
+    }
+    if (clientType === 1 && userType !== 1) {
+      throw new HttpException(
+        userType === 2
+          ? '该账号为商家账号，请前往商家登录页登录'
+          : '该账号不是平台管理员账号，请使用平台管理员账号登录',
+        HttpStatus.OK,
+      );
+    }
+    if (clientType === 2 && userType !== 2) {
+      throw new HttpException(
+        userType === 1
+          ? '该账号为平台管理员账号，请前往平台管理员登录页登录'
+          : '该账号不是商家账号，请使用商家账号登录',
+        HttpStatus.OK,
+      );
+    }
     return this.authService.login(req.user);
   }
 
@@ -39,11 +59,11 @@ export class AuthController {
     return {data:'接口'+request.id}
   }
 
+  @UseGuards(AuthGuard)
   @Post('/updateToken')
   @ApiOperation({ summary: '刷新token'})
   @ApiBearerAuth()
-  async updateToken (@Body() user: UserInfoDto): Promise<any> {
-    console.log('req.user刷新token参数user'+JSON.stringify(user))
+  async updateToken (@CurrentUser() user: UserInfoDto): Promise<any> {
     return await this.authService.updateToken(user)
   }
 
