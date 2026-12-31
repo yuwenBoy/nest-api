@@ -31,12 +31,18 @@ export class MessageEntity extends BusinessBaseEntity{
   @Column({ name: 'store_id', comment: '目标门店ID', nullable: true })
   storeId: number; // ✅ 平台发消息时指定的门店ID（可为空）
 
-  @Column({ 
-    name: 'status', 
-    enum: MessageStatusEnum, 
-    default: MessageStatusEnum.PENDING 
-  })  
+  @Column({
+    name: 'status',
+    enum: MessageStatusEnum,
+    default: MessageStatusEnum.PENDING
+  })
   status: MessageStatusEnum; // ✅ 消息状态
+
+  @Column({ name: 'is_recalled', type: 'tinyint', width: 1, default: 0, comment: '是否已撤回：0否 1是' })
+  isRecalled: number;
+
+  @Column({ name: 'recalled_at', type: 'datetime', nullable: true, comment: '撤回时间' })
+  recalledAt: Date;
 
   @Transform((row: TransformFnParams) => {
     if (!row.value) return null;

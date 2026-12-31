@@ -7,7 +7,7 @@ import {
   SubscribeMessage,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { Logger, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
 import { MessageService } from '../modules/chat/service/message.service';
 import { UserEntity } from '../entities/admin/t_user.entity';
 import { StoreEntity } from '../entities/store/store.entity';
@@ -443,6 +443,57 @@ export class ChatGateway implements OnGatewayConnection, OnGatewayDisconnect, On
       this.logger.error(`发送私聊消息失败: ${error.message}`);
       client.emit('message_error', { message: '消息发送失败' });
     }
+  }
+
+  /**
+   * 撤回消息：仅发送者本人、2 分钟内可撤回
+   * 撤回成功后向双方房间推送 message_recalled，双端同步展示“消息已撤回”
+   */
+  @SubscribeMessage('recall_message')
+  async handleRecallMessage(client: Socket, payload: { messageId: number }) {
+    const userId = Number(client.data?.userId);
+    const messageId = Number(payload?.messageId);
+    if (!userId) return;
+    if (!Number.isInteger(messageId) || messageId <= 0) {
+      client.emit('recall_failed', { messageId, message: '消息不存在' });
+      return;
+    }
+    try {
+      const result = await this.messageService.recallMessage(messageId, userId);
+      const message = result.message;
+      const recalledAt = message.recalledAt || new Date();
+      const eventPayload = {
+        messageId: message.id,
+        senderId: message.senderId,
+        receiverId: message.receiverId,
+        content: result.originalContent,
+        recalledAt,
+      };
+      const rooms = new Set([
+        `user_${message.senderId}`,
+        `user_${message.receiverId}`,
+      ]);
+      rooms.forEach((room) => this.server.to(room).emit('message_recalled', eventPayload));
+    } catch (error) {
+      const text =
+        error instanceof BadRequestException
+          ? error.message
+          : '消息撤回失败';
+      this.logger.error(`撤回消息失败: ${error.message}`);
+      client.emit('recall_failed', { messageId, message: text });
+    }
+  }
+
+  /**
+   * 通知双方聊天记录已被清空（物理删除后同步清空双端界面）
+   */
+  notifyConversationCleared(userIdA: number, userIdB: number) {
+    const a = Number(userIdA);
+    const b = Number(userIdB);
+    if (!this.server || !Number.isInteger(a) || !Number.isInteger(b)) return;
+    const clearedAt = new Date();
+    this.server.to(`user_${a}`).emit('conversation_cleared', { selfId: a, peerId: b, clearedAt });
+    this.server.to(`user_${b}`).emit('conversation_cleared', { selfId: b, peerId: a, clearedAt });
   }
 
   /**

@@ -2,12 +2,16 @@ import { Controller, Get, Query, UseGuards, Request, Body, Post, BadRequestExcep
 import { MessageService } from './message.service';
 import { AuthGuard } from '../../common/auth/auth.guard';
 import { SkipLog } from '../../../common/decorators/skip-log.decorator';
+import { ChatGateway } from '../../../gateway/chat.gateway';
 
 @SkipLog()
 @Controller('messages')
 @UseGuards(AuthGuard)
 export class MessageController {
-  constructor(private messageService: MessageService) {}
+  constructor(
+    private messageService: MessageService,
+    private chatGateway: ChatGateway,
+  ) {}
 
   // 获取聊天历史记录
   @Post('MessageHistory')
@@ -22,6 +26,18 @@ export class MessageController {
     }else{
         //  return await this.messageService.getGroupHistory(parseInt(groupId), page);
     }
+  }
+
+  // 清空与指定用户的聊天记录（物理删除双方全部消息，双方同时生效）
+  @Post('clearHistory')
+  async clearHistory(@Body() body, @Request() req) {
+    const peerId = Number(body && body.targetUserId);
+    if (!Number.isInteger(peerId) || peerId <= 0) {
+      throw new BadRequestException('会话对象无效');
+    }
+    const clearedAt = await this.messageService.clearConversation(req.user.id, peerId);
+    this.chatGateway.notifyConversationCleared(req.user.id, peerId);
+    return { clearedAt };
   }
 
   // 获取群聊历史

@@ -2,6 +2,7 @@ import { Injectable, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource, In } from 'typeorm';
 import { MessageEntity } from '../../../../entities/chat/message.entity';
+import { MessageClearEntity } from '../../../../entities/chat/message-clear.entity';
 import { UserEntity } from '../../../../entities/admin/t_user.entity';
 import { StoreEntity } from '../../../../entities/store/store.entity';
 import { MessageStatusEnum } from '../../../../enum/chat_enum';
@@ -22,8 +23,24 @@ export class MessageService {
 
     const messages = await queryBuilder.getMany();
 
+    // 当前用户各会话的清空时间，早于等于该时间的消息不再参与会话聚合
+    const clearRows = await this.dataSource.getRepository(MessageClearEntity).find({
+      where: { userId },
+    });
+    const clearedMap = new Map<number, number>();
+    clearRows.forEach(row => {
+      clearedMap.set(Number(row.peerId), new Date(row.clearedAt).getTime());
+    });
+    const visibleMessages = messages.filter(msg => {
+      const otherUserId = msg.senderId === userId ? msg.receiverId : msg.senderId;
+      if (!otherUserId) return false;
+      const clearedAt = clearedMap.get(Number(otherUserId));
+      if (clearedAt === undefined) return true;
+      return new Date(msg.createdAt).getTime() > clearedAt;
+    });
+
     const userIds = new Set<number>();
-    messages.forEach(msg => {
+    visibleMessages.forEach(msg => {
       if (msg.senderId !== userId) userIds.add(msg.senderId);
       if (msg.receiverId !== userId) userIds.add(msg.receiverId);
     });
@@ -52,7 +69,7 @@ export class MessageService {
 
     const conversationMap = new Map();
 
-    messages.forEach(msg => {
+    visibleMessages.forEach(msg => {
       const otherUserId = msg.senderId === userId ? msg.receiverId : msg.senderId;
       if (!otherUserId) return;
       const user = userMap.get(otherUserId);
@@ -76,7 +93,7 @@ export class MessageService {
           userId: otherUserId,
           name: name,
           avatar: user?.avatar || '',
-          lastMessage: msg.content,
+          lastMessage: Number(msg.isRecalled) === 1 ? '消息已撤回' : msg.content,
           lastTime: msg.createdAt.getTime(),
           unreadCount: 0,
           isBusiness: !!user?.business_id,
@@ -109,6 +126,12 @@ export class MessageService {
         '(message.senderId = :targetUserId AND message.receiverId = :userId)',
         { userId, targetUserId: targetId }
       );
+
+    // 当前用户对该会话执行过清空时，只返回清空之后的消息
+    const clearedAt = await this.getClearedAt(userId, targetId);
+    if (clearedAt) {
+      queryBuilder.andWhere('message.createdAt > :clearedAt', { clearedAt });
+    }
 
     // 查询总数
     const totalCount = await queryBuilder.getCount();
@@ -144,13 +167,16 @@ export class MessageService {
     // 反转为正序（旧→新）方便前端展示
     const list = messages.reverse().map(msg => {
       const messageType = msg.messageType || 'text';
+      const isRecalled = Number(msg.isRecalled) === 1;
       return {
         id: msg.id,
         senderId: msg.senderId,
         receiverId: msg.receiverId,
-        content: msg.content,
+        content: isRecalled ? '' : msg.content,
         createTime: msg.createdAt.getTime(),
         messageType,
+        isRecalled,
+        recalledAt: msg.recalledAt || null,
         isAutoReply: messageType === 'auto_reply',
         isRead: !!msg.readAt,
         storeId: msg.storeId || null,
@@ -192,6 +218,48 @@ export class MessageService {
     });
 
     return await this.messageRepository.save(message);
+  }
+
+  /**
+   * 查询当前用户对指定会话对象的清空截止时间（未清空返回 null）
+   */
+  async getClearedAt(userId: number, peerId: number): Promise<Date | null> {
+    const row = await this.dataSource.getRepository(MessageClearEntity).findOne({
+      where: { userId: Number(userId), peerId: Number(peerId) },
+    });
+    return row ? row.clearedAt : null;
+  }
+
+  /**
+   * 清空当前用户与指定会话对象的聊天记录：物理删除双方之间的全部私聊消息（双方同时生效）
+   */
+  async clearConversation(userId: number, targetUserId: number): Promise<Date> {
+    const uid = Number(userId);
+    const targetId = Number(targetUserId);
+    if (!Number.isInteger(targetId) || targetId <= 0 || targetId === uid) {
+      throw new BadRequestException('会话对象无效');
+    }
+    const clearedAt = new Date();
+    await this.messageRepository
+      .createQueryBuilder()
+      .delete()
+      .from(MessageEntity)
+      .where(
+        '(sender_id = :uid AND receiver_id = :targetId) OR (sender_id = :targetId AND receiver_id = :uid)',
+        { uid, targetId },
+      )
+      .execute();
+    await this.dataSource
+      .getRepository(MessageClearEntity)
+      .createQueryBuilder()
+      .delete()
+      .from(MessageClearEntity)
+      .where(
+        '(user_id = :uid AND peer_id = :targetId) OR (user_id = :targetId AND peer_id = :uid)',
+        { uid, targetId },
+      )
+      .execute();
+    return clearedAt;
   }
 
   async markAsRead(userId: number, targetUserId: number) {

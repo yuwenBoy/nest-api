@@ -4,9 +4,7 @@ import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { AuthService } from '../service/auth.service';
 import { LocalAuthGuard } from '../auth/local.auth.guard';
 import { Captcha } from '../../../common/services/tools/Captcha';
-import { UserInfoDto } from '../dto/user/userInfo.dto';
 import { AuthGuard } from '../../../common/auth/auth.guard';
-import { CurrentUser } from '../../../common/collections-permission/decorators';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
 
 @ApiTags('用户身份认证登录(jwt鉴权)')
@@ -59,12 +57,19 @@ export class AuthController {
     return {data:'接口'+request.id}
   }
 
-  @UseGuards(AuthGuard)
   @Post('/updateToken')
   @ApiOperation({ summary: '刷新token'})
   @ApiBearerAuth()
-  async updateToken (@CurrentUser() user: UserInfoDto): Promise<any> {
-    return await this.authService.updateToken(user)
+  async updateToken (@Req() req): Promise<any> {
+    const headers = (req && req.headers) || {};
+    const body = (req && req.body) || {};
+    const rawToken =
+      headers.authorization ||
+      headers.Authorization ||
+      body.refreshToken ||
+      body.authorization ||
+      '';
+    return await this.authService.updateToken(rawToken);
   }
 
   /**

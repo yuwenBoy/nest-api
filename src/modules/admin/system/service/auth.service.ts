@@ -97,19 +97,36 @@ export class AuthService {
     };
   }
 
-  /** 刷新 token：只按已验签身份从数据库取最新用户信息，忽略客户端传入的请求体 */
-  async updateToken(user: UserInfoDto): Promise<any> {
-    const fresh = await this.userService.getUserById(user?.id);
+  /**
+   * 刷新 token：使用 refreshToken 校验身份（access token 过期后仍可用 refreshToken 换新），
+   * 按数据库最新用户信息重新签发，忽略客户端传入的请求体
+   */
+  async updateToken(token: string): Promise<any> {
+    const raw = typeof token === 'string' ? token.replace(/^Bearer\s+/i, '').trim() : '';
+    if (!raw) {
+      throw new HttpException('登录已过期，请重新登录', HttpStatus.UNAUTHORIZED);
+    }
+    let payload: any = null;
+    try {
+      payload = this.jwtService.verify(raw, { secret: jwtContants.secret });
+    } catch (error) {
+      throw new HttpException('登录已过期，请重新登录', HttpStatus.UNAUTHORIZED);
+    }
+    // 兼容未携带 tokenType 的旧 refreshToken；新签发 token 若带类型，必须为 refresh
+    if (!payload || !payload.id || (payload.tokenType && payload.tokenType !== 'refresh')) {
+      throw new HttpException('登录已过期，请重新登录', HttpStatus.UNAUTHORIZED);
+    }
+    const fresh = await this.userService.getUserById(payload.id);
     if (!fresh) {
       throw new HttpException('用户不存在或已禁用', HttpStatus.UNAUTHORIZED);
     }
-    const payload = {
+    const newPayload = {
       username: fresh.username,
       id: fresh.id,
       business_id: fresh.business_id,
       userType: fresh.userType,
     };
-    return this.genToken(payload);
+    return this.genToken(newPayload);
   }
 
   async logout(): Promise<void> {
@@ -121,8 +138,8 @@ export class AuthService {
    * @returns 返回token
    */
   genToken(payload: any): CreateTokenDto {   
-    const accessToken = `Bearer ${this.jwtService.sign(payload, jwtContants)}`;
-    const refreshToken = this.jwtService.sign(payload, {
+    const accessToken = `Bearer ${this.jwtService.sign({ ...payload, tokenType: 'access' }, jwtContants)}`;
+    const refreshToken = this.jwtService.sign({ ...payload, tokenType: 'refresh' }, {
         secret: jwtContants.secret,
         expiresIn: refreshExpiresIn, // 刷新token2小时之内，超过两小时token过期  
       });

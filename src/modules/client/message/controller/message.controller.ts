@@ -2,12 +2,16 @@ import { Controller, Post, Body, UseGuards, Request, HttpCode } from '@nestjs/co
 import { MessageService } from '../service/message.service';
 import { ClientAuthGuard } from '../../../common/auth/client-auth.guard';
 import { SkipLog } from '../../../../common/decorators/skip-log.decorator';
+import { ChatGateway } from '../../../../gateway/chat.gateway';
 
 @SkipLog()
 @Controller('client/message')
 @UseGuards(ClientAuthGuard)
 export class ClientMessageController {
-  constructor(private readonly messageService: MessageService) {}
+  constructor(
+    private readonly messageService: MessageService,
+    private readonly chatGateway: ChatGateway,
+  ) {}
 
   @HttpCode(200)
   @Post('list')
@@ -42,5 +46,14 @@ export class ClientMessageController {
   @Post('markRead')
   async markAsRead(@Body() body, @Request() req) {
     return await this.messageService.markAsRead(req.user.userId, body.targetUserId);  // ✅ 修复：使用 userId 而不是 id
+  }
+
+  @HttpCode(200)
+  @Post('clear')
+  async clearHistory(@Body() body, @Request() req) {
+    const targetUserId = Number(body && body.targetUserId);
+    const clearedAt = await this.messageService.clearConversation(req.user.userId, targetUserId);
+    this.chatGateway.notifyConversationCleared(req.user.userId, targetUserId);
+    return { clearedAt };
   }
 }

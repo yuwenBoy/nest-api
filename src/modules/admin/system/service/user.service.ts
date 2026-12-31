@@ -414,12 +414,19 @@ export class UserService {
         created_at,
         status,
         read_at,
+        is_recalled,
         -- 判断是否我发的：1=我发的，0=对方发的
         CASE WHEN sender_id = ${currentUserId} THEN 1 ELSE 0 END AS is_from_me,
         CASE WHEN sender_id = ${currentUserId} THEN receiver_id ELSE sender_id END AS partner_id,
         CASE WHEN sender_id != ${currentUserId}  AND read_at IS NULL  AND status <> 4 THEN 1 ELSE 0 END AS is_unread
     FROM message
-    WHERE sender_id = ${currentUserId} OR receiver_id = ${currentUserId}
+    WHERE (sender_id = ${currentUserId} OR receiver_id = ${currentUserId})
+      AND NOT EXISTS (
+        SELECT 1 FROM message_clear mc
+        WHERE mc.user_id = ${currentUserId}
+          AND mc.peer_id = CASE WHEN message.sender_id = ${currentUserId} THEN message.receiver_id ELSE message.sender_id END
+          AND message.created_at <= mc.cleared_at
+      )
 ),
 unread_stats AS (
     SELECT 
@@ -435,6 +442,7 @@ last_msg AS (
         content,
         created_at,
         is_from_me,
+        is_recalled,
         status,
         read_at,
         ROW_NUMBER() OVER (PARTITION BY partner_id ORDER BY created_at DESC) AS rn
@@ -454,7 +462,7 @@ SELECT
     b.title AS business_title,
     c.id AS storeId,
     c.store_name,
-    last_msg.content AS last_message,
+    CASE WHEN last_msg.is_recalled = 1 THEN '消息已撤回' ELSE last_msg.content END AS last_message,
     last_msg.created_at AS last_time,
     last_msg.is_from_me AS last_msg_from_me,
     COALESCE(unread_stats.unread_count, 0) AS need_reply_count,
